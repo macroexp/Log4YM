@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import type {
+  UdpIntegrationStatusEvent,
+  WsjtxQsoPrefillEvent,
+  WsjtxQsoInProgressEvent,
+  QsoLoggedEvent,
   CallsignLookedUpEvent,
   RotatorPositionEvent,
   RigStatusEvent,
@@ -130,6 +134,18 @@ interface AppState {
   // Selected DX Cluster spot (for auto-populating log entry)
   selectedSpot: SpotSelectedEvent | null;
   setSelectedSpot: (spot: SpotSelectedEvent | null) => void;
+
+  // UDP integrations: status per integration id, and a WSJT-X QSO waiting for the Log Entry panel
+  udpIntegrationStatuses: Record<string, UdpIntegrationStatusEvent>;
+  setUdpIntegrationStatus: (status: UdpIntegrationStatusEvent) => void;
+  pendingWsjtxQso: WsjtxQsoPrefillEvent | null;
+  setPendingWsjtxQso: (qso: WsjtxQsoPrefillEvent | null) => void;
+  // A QSO that has just started in WSJT-X / JTDX, waiting for the Log Entry panel
+  wsjtxQsoInProgress: WsjtxQsoInProgressEvent | null;
+  setWsjtxQsoInProgress: (qso: WsjtxQsoInProgressEvent | null) => void;
+  // Most recent QSO saved by anyone (this panel, another client, or WSJT-X auto-log)
+  lastLoggedQso: QsoLoggedEvent | null;
+  setLastLoggedQso: (qso: QsoLoggedEvent | null) => void;
 
   // DX Cluster connection statuses
   clusterStatuses: Record<string, ClusterStatus>;
@@ -491,6 +507,19 @@ export const useAppStore = create<AppState>((set) => ({
   // Selected DX Cluster spot
   selectedSpot: null,
   setSelectedSpot: (spot) => set({ selectedSpot: spot }),
+
+  // UDP integrations
+  udpIntegrationStatuses: {},
+  setUdpIntegrationStatus: (status) =>
+    set((state) => ({
+      udpIntegrationStatuses: { ...state.udpIntegrationStatuses, [status.integrationId]: status },
+    })),
+  pendingWsjtxQso: null,
+  setPendingWsjtxQso: (qso) => set({ pendingWsjtxQso: qso }),
+  wsjtxQsoInProgress: null,
+  setWsjtxQsoInProgress: (qso) => set({ wsjtxQsoInProgress: qso }),
+  lastLoggedQso: null,
+  setLastLoggedQso: (qso) => set({ lastLoggedQso: qso }),
 
   // DX Cluster connection statuses
   clusterStatuses: {},

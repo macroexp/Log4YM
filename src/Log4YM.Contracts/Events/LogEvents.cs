@@ -1,3 +1,5 @@
+using Log4YM.Contracts.Models;
+
 namespace Log4YM.Contracts.Events;
 
 /// <summary>
@@ -923,4 +925,62 @@ public record OperateTunerGeniusCommand(
 public record ActivateChannelTunerGeniusCommand(
     string DeviceSerial,
     int Channel   // 1 or 2
+);
+
+// ===== UDP integrations (WSJT-X / JTDX / MSHV, ...) =====
+
+/// <summary>
+/// State of one configured UDP integration: its listener, and the program last heard from.
+/// </summary>
+public record UdpIntegrationStatusEvent(
+    string IntegrationId,
+    string Name,
+    UdpIntegrationType Type,
+    bool Enabled,
+    bool Listening,
+    int Port,
+    bool Multicast,
+    string? ErrorMessage,
+    string? ClientId,
+    string? ClientVersion,
+    DateTime? LastMessageUtc,
+    string? LastLoggedCallsign,
+    string? LastLogResult
+);
+
+/// <summary>
+/// A QSO logged in WSJT-X, sent to the Log Entry panel for the operator to review
+/// (used when the WSJT-X log mode is Prefill). Frequency is in kHz, like the log.
+/// </summary>
+public record WsjtxQsoPrefillEvent(
+    string IntegrationName,
+    string SourceId,
+    string Callsign,
+    DateTime QsoDate,
+    string TimeOn,
+    string Band,
+    string Mode,
+    double? Frequency,
+    string? RstSent,
+    string? RstRcvd,
+    string? Name,
+    string? Grid,
+    string? Comment
+);
+
+/// <summary>
+/// A QSO has started in WSJT-X / JTDX (DX call chosen and Tx enabled). Sent so the Log Entry
+/// panel can show the callsign and look it up before the QSO is over. Frequency is in kHz
+/// (dial + Tx offset, as WSJT-X logs it).
+/// </summary>
+public record WsjtxQsoInProgressEvent(
+    string IntegrationName,
+    string SourceId,
+    string DxCall,
+    string? DxGrid,
+    string Band,
+    double Frequency,
+    string? Mode,
+    string? ReportSent,
+    bool Transmitting
 );

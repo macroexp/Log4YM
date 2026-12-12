@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -44,6 +45,9 @@ public class UserSettings
 
     [BsonElement("spectrum")]
     public SpectrumSettings Spectrum { get; set; } = new();
+
+    [BsonElement("udpIntegrations")]
+    public List<UdpIntegrationConfig> UdpIntegrations { get; set; } = new();
 
     [BsonElement("layoutJson")]
     public string? LayoutJson { get; set; }
@@ -422,6 +426,89 @@ public class SpectrumSettings
 
     [BsonElement("sourceIp")]
     public string? SourceIp { get; set; }  // Optional: only accept packets from this IP (e.g. Thetis machine)
+}
+
+/// <summary>
+/// Protocols a UDP integration can speak. Each one has its own decoder on the server and
+/// its own options form in the UI.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<UdpIntegrationType>))]
+public enum UdpIntegrationType
+{
+    /// <summary>WSJT-X network protocol, also used by JTDX and MSHV.</summary>
+    Wsjtx = 0
+}
+
+/// <summary>
+/// What to do when WSJT-X (or JTDX / MSHV) reports that a QSO was logged.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<WsjtxLogMode>))]
+public enum WsjtxLogMode
+{
+    /// <summary>Save the QSO to the log immediately, skipping duplicates.</summary>
+    AutoLog = 0,
+
+    /// <summary>Fill the Log Entry panel so the operator can review and save it.</summary>
+    Prefill = 1
+}
+
+/// <summary>
+/// One configured UDP integration with a third-party program (e.g. a WSJT-X instance).
+/// Users can add several, for example one WSJT-X per rig, each on its own port.
+/// </summary>
+[BsonIgnoreExtraElements]
+public class UdpIntegrationConfig
+{
+    [BsonElement("id")]
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    [BsonElement("type")]
+    [BsonRepresentation(BsonType.String)]
+    public UdpIntegrationType Type { get; set; } = UdpIntegrationType.Wsjtx;
+
+    [BsonElement("name")]
+    public string Name { get; set; } = "WSJT-X";
+
+    [BsonElement("enabled")]
+    public bool Enabled { get; set; }
+
+    /// <summary>UDP port to listen on (WSJT-X: Settings &gt; Reporting &gt; UDP Server port).</summary>
+    [BsonElement("listenPort")]
+    public int ListenPort { get; set; } = 2237;
+
+    /// <summary>Join a multicast group so several programs can receive the same traffic.</summary>
+    [BsonElement("multicastEnabled")]
+    public bool MulticastEnabled { get; set; }
+
+    /// <summary>Multicast group address. Must match the sending program's address.</summary>
+    [BsonElement("multicastAddress")]
+    public string MulticastAddress { get; set; } = "224.0.0.1";
+
+    /// <summary>
+    /// Re-send every datagram received to these "host:port" endpoints, so other programs
+    /// (GridTracker, JTAlert, ...) still work when the sender is in unicast mode.
+    /// </summary>
+    [BsonElement("forwardTo")]
+    public List<string> ForwardTo { get; set; } = new();
+
+    /// <summary>Options for <see cref="UdpIntegrationType.Wsjtx"/> integrations.</summary>
+    [BsonElement("wsjtx")]
+    public WsjtxOptions? Wsjtx { get; set; }
+}
+
+[BsonIgnoreExtraElements]
+public class WsjtxOptions
+{
+    [BsonElement("logMode")]
+    [BsonRepresentation(BsonType.String)]
+    public WsjtxLogMode LogMode { get; set; } = WsjtxLogMode.AutoLog;
+
+    /// <summary>
+    /// Fill the Log Entry panel as soon as a QSO starts (DX call set and Tx enabled), so the
+    /// callsign lookup happens before the QSO is over.
+    /// </summary>
+    [BsonElement("followQsoInProgress")]
+    public bool FollowQsoInProgress { get; set; } = true;
 }
 
 public class PluginSettings

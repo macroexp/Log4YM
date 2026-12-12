@@ -45,6 +45,10 @@ export function useSignalRConnection() {
     setLogHistoryCallsignFilter,
     setClusterStatus,
     setCwKeyerStatus,
+    setUdpIntegrationStatus,
+    setPendingWsjtxQso,
+    setWsjtxQsoInProgress,
+    setLastLoggedQso,
   } = useAppStore();
 
   useEffect(() => {
@@ -97,6 +101,7 @@ export function useSignalRConnection() {
           signalRService.requestRadioStatus(),
           signalRService.requestSmartUnlinkStatus(),
           signalRService.requestRotatorStatus(),
+          signalRService.requestUdpIntegrationStatuses(),
         ]);
 
         // 3. Request cluster statuses to update connection states
@@ -157,7 +162,8 @@ export function useSignalRConnection() {
               setLookingUpCallsign(false);
             }
           },
-          onQsoLogged: () => {
+          onQsoLogged: (evt) => {
+            setLastLoggedQso(evt);
             // Invalidate QSO queries to refetch
             queryClient.invalidateQueries({ queryKey: ['qsos'] });
             queryClient.invalidateQueries({ queryKey: ['statistics'] });
@@ -332,6 +338,17 @@ export function useSignalRConnection() {
               status: evt.status,
               errorMessage: evt.errorMessage,
             });
+          },
+          // UDP integration handlers
+          onUdpIntegrationStatus: (evt) => {
+            setUdpIntegrationStatus(evt);
+          },
+          onWsjtxQsoPrefill: (evt) => {
+            console.log('WSJT-X QSO for review:', evt.callsign, evt.band, evt.mode);
+            setPendingWsjtxQso(evt);
+          },
+          onWsjtxQsoInProgress: (evt) => {
+            setWsjtxQsoInProgress(evt);
           },
         });
 

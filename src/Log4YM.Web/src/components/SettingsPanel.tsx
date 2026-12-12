@@ -38,6 +38,7 @@ import {
   FileCode,
   FolderOpen,
 } from 'lucide-react';
+import { UdpIntegrationsSection } from './udp/UdpIntegrationsSection';
 import { useSettingsStore, SettingsSection, StationSettings } from '../store/settingsStore';
 import { gridToLatLon } from '../utils/maidenhead';
 import { useSetupStore, type DatabaseProvider, type ConfigureResult } from '../store/setupStore';
@@ -75,6 +76,12 @@ const SETTINGS_SECTIONS: { id: SettingsSection; name: string; icon: React.ReactN
     name: 'Spectrum',
     icon: <BarChart3 className="w-5 h-5" />,
     description: 'N1MM+ Spectrum Display (UDP)',
+  },
+  {
+    id: 'udp',
+    name: 'UDP Integrations',
+    icon: <Radio className="w-5 h-5" />,
+    description: 'WSJT-X, JTDX, MSHV and other UDP programs',
   },
   {
     id: 'database',
@@ -2279,6 +2286,8 @@ export function SettingsPanel() {
         return <AiSettingsSection />;
       case 'spectrum':
         return <SpectrumSettingsSection />;
+      case 'udp':
+        return <UdpIntegrationsSection />;
       case 'about':
         return <AboutSection />;
       default:

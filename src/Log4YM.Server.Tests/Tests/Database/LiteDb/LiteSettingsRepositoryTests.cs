@@ -148,4 +148,64 @@ public class LiteSettingsRepositoryTests : IDisposable
         var result = await _repo.GetAsync("default");
         result!.GridStates.Should().BeNull();
     }
+
+    [Fact]
+    public async Task UpsertAsync_PersistsUdpIntegrations()
+    {
+        var settings = new UserSettings { Id = "default" };
+        settings.UdpIntegrations.Add(new UdpIntegrationConfig
+        {
+            Id = "rig1",
+            Name = "WSJT-X Rig 1",
+            Enabled = true,
+            ListenPort = 2238,
+            MulticastEnabled = true,
+            MulticastAddress = "239.255.0.1",
+            ForwardTo = new List<string> { "127.0.0.1:2333" },
+            Wsjtx = new WsjtxOptions { LogMode = WsjtxLogMode.Prefill },
+        });
+        settings.UdpIntegrations.Add(new UdpIntegrationConfig { Id = "rig2", Name = "WSJT-X Rig 2", ListenPort = 2239 });
+        await _repo.UpsertAsync(settings);
+
+        var result = await _repo.GetAsync("default");
+        result!.UdpIntegrations.Should().HaveCount(2);
+        var rig1 = result.UdpIntegrations[0];
+        rig1.Id.Should().Be("rig1");
+        rig1.Type.Should().Be(UdpIntegrationType.Wsjtx);
+        rig1.Name.Should().Be("WSJT-X Rig 1");
+        rig1.Enabled.Should().BeTrue();
+        rig1.ListenPort.Should().Be(2238);
+        rig1.MulticastEnabled.Should().BeTrue();
+        rig1.MulticastAddress.Should().Be("239.255.0.1");
+        rig1.ForwardTo.Should().Equal("127.0.0.1:2333");
+        rig1.Wsjtx!.LogMode.Should().Be(WsjtxLogMode.Prefill);
+        result.UdpIntegrations[1].Id.Should().Be("rig2");
+        result.UdpIntegrations[1].Wsjtx.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpsertAsync_RemovingAnIntegration_IsPersisted()
+    {
+        var settings = new UserSettings { Id = "default" };
+        settings.UdpIntegrations.Add(new UdpIntegrationConfig { Id = "rig1" });
+        settings.UdpIntegrations.Add(new UdpIntegrationConfig { Id = "rig2" });
+        await _repo.UpsertAsync(settings);
+
+        settings.UdpIntegrations.RemoveAt(0);
+        await _repo.UpsertAsync(settings);
+
+        var result = await _repo.GetAsync("default");
+        result!.UdpIntegrations.Select(i => i.Id).Should().Equal("rig2");
+    }
+
+    [Fact]
+    public async Task GetAsync_SettingsSavedBeforeIntegrationsExisted_GetEmptyList()
+    {
+        // Simulate a settings document written by an older Log4YM version
+        var doc = new LiteDB.BsonDocument { ["_id"] = "default", ["Station"] = new LiteDB.BsonDocument() };
+        _fixture.Context.Database.GetCollection("settings").Upsert(doc);
+
+        var result = await _repo.GetAsync("default");
+        result!.UdpIntegrations.Should().NotBeNull().And.BeEmpty();
+    }
 }

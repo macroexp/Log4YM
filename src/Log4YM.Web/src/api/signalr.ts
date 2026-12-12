@@ -596,6 +596,53 @@ export interface ClusterStatusChangedEvent {
   errorMessage: string | null;
 }
 
+// UDP integration types (WSJT-X / JTDX / MSHV, ...)
+export interface UdpIntegrationStatusEvent {
+  integrationId: string;
+  name: string;
+  type: 'Wsjtx';
+  enabled: boolean;
+  listening: boolean;
+  port: number;
+  multicast: boolean;
+  errorMessage: string | null;
+  clientId: string | null;
+  clientVersion: string | null;
+  lastMessageUtc: string | null;
+  lastLoggedCallsign: string | null;
+  lastLogResult: 'Logged' | 'Duplicate' | 'Prefilled' | 'Invalid' | 'Error' | null;
+}
+
+/** A QSO logged in WSJT-X, to be reviewed in the Log Entry panel. Frequency is in kHz. */
+export interface WsjtxQsoPrefillEvent {
+  integrationName: string;  // the Log4YM integration it arrived on, e.g. "WSJT-X Rig 2"
+  sourceId: string;         // the sending program's id, e.g. "WSJT-X" or "JTDX"
+  callsign: string;
+  qsoDate: string;
+  timeOn: string;
+  band: string;
+  mode: string;
+  frequency: number | null;
+  rstSent: string | null;
+  rstRcvd: string | null;
+  name: string | null;
+  grid: string | null;
+  comment: string | null;
+}
+
+/** A QSO has started in WSJT-X / JTDX (DX call chosen, Tx enabled). Frequency is in kHz. */
+export interface WsjtxQsoInProgressEvent {
+  integrationName: string;
+  sourceId: string;
+  dxCall: string;
+  dxGrid: string | null;
+  band: string;
+  frequency: number;
+  mode: string | null;
+  reportSent: string | null;
+  transmitting: boolean;
+}
+
 // Spectrum types
 export interface SpectrumDataEvent {
   lowFrequencyHz: number;
@@ -666,6 +713,9 @@ type EventHandlers = {
   onClusterStatusChanged?: (evt: ClusterStatusChangedEvent) => void;
   // Spectrum handlers
   onSpectrumData?: (evt: SpectrumDataEvent) => void;
+  onUdpIntegrationStatus?: (evt: UdpIntegrationStatusEvent) => void;
+  onWsjtxQsoPrefill?: (evt: WsjtxQsoPrefillEvent) => void;
+  onWsjtxQsoInProgress?: (evt: WsjtxQsoInProgressEvent) => void;
 };
 
 class SignalRService {
@@ -1020,6 +1070,18 @@ class SignalRService {
     });
 
     // Spectrum events (direct callback, bypasses React state)
+    this.connection.on('OnUdpIntegrationStatus', (evt: UdpIntegrationStatusEvent) => {
+      this.handlers.onUdpIntegrationStatus?.(evt);
+    });
+
+    this.connection.on('OnWsjtxQsoPrefill', (evt: WsjtxQsoPrefillEvent) => {
+      this.handlers.onWsjtxQsoPrefill?.(evt);
+    });
+
+    this.connection.on('OnWsjtxQsoInProgress', (evt: WsjtxQsoInProgressEvent) => {
+      this.handlers.onWsjtxQsoInProgress?.(evt);
+    });
+
     this.connection.on('OnSpectrumData', (evt: SpectrumDataEvent) => {
       spectrumDataCallback?.(evt);
       this.handlers.onSpectrumData?.(evt);
@@ -1241,6 +1303,10 @@ class SignalRService {
   // Rotator methods
   async requestRotatorStatus(): Promise<void> {
     await this.connection?.invoke('RequestRotatorStatus');
+  }
+
+  async requestUdpIntegrationStatuses(): Promise<void> {
+    await this.connection?.invoke('RequestUdpIntegrationStatuses');
   }
 
   get isConnected(): boolean {

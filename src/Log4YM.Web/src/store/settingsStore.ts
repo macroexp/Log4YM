@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { createUdpIntegration, normalizeUdpIntegration } from '../utils/udpIntegrations';
 
 // Settings types
 export interface StationSettings {
@@ -147,6 +148,27 @@ export interface SpectrumSettings {
   sourceIp: string;  // Optional: only accept packets from this IP (e.g. Thetis machine)
 }
 
+export type UdpIntegrationType = 'Wsjtx';
+export type WsjtxLogMode = 'AutoLog' | 'Prefill';
+
+export interface WsjtxOptions {
+  logMode: WsjtxLogMode;   // AutoLog: save immediately; Prefill: fill Log Entry for review
+  followQsoInProgress: boolean;  // fill Log Entry (and look up the call) as soon as a QSO starts
+}
+
+/** One UDP integration with a third-party program, e.g. a WSJT-X instance. */
+export interface UdpIntegrationConfig {
+  id: string;
+  type: UdpIntegrationType;
+  name: string;
+  enabled: boolean;
+  listenPort: number;
+  multicastEnabled: boolean;
+  multicastAddress: string;
+  forwardTo: string[];     // "host:port" entries to re-send datagrams to (GridTracker, JTAlert, ...)
+  wsjtx: WsjtxOptions | null;
+}
+
 export interface AiSettings {
   provider: 'anthropic' | 'openai';
   apiKey: string;
@@ -170,10 +192,11 @@ export interface Settings {
   header: HeaderSettings;
   ai: AiSettings;
   spectrum: SpectrumSettings;
+  udpIntegrations: UdpIntegrationConfig[];
   gridStates: Record<string, string>;
 }
 
-export type SettingsSection = 'station' | 'qrz' | 'lotw' | 'rotator' | 'database' | 'appearance' | 'map' | 'header' | 'ai' | 'spectrum' | 'about';
+export type SettingsSection = 'station' | 'qrz' | 'lotw' | 'rotator' | 'database' | 'appearance' | 'map' | 'header' | 'ai' | 'spectrum' | 'udp' | 'about';
 
 interface SettingsState {
   // Settings data
@@ -207,6 +230,10 @@ interface SettingsState {
   updateHeaderSettings: (header: Partial<HeaderSettings>) => void;
   updateAiSettings: (ai: Partial<AiSettings>) => void;
   updateSpectrumSettings: (spectrum: Partial<SpectrumSettings>) => void;
+  /** Add a disabled integration with sensible defaults; returns its id. */
+  addUdpIntegration: (type: UdpIntegrationType) => string;
+  updateUdpIntegration: (id: string, changes: Partial<UdpIntegrationConfig>) => void;
+  removeUdpIntegration: (id: string) => void;
   updateSpotStatusSettings: (spotStatus: Partial<SpotStatusSettings>) => void;
   addClusterConnection: () => void;
   removeClusterConnection: (connectionId: string) => void;
@@ -333,6 +360,7 @@ const defaultSettings: Settings = {
     listenPort: 13064,
     sourceIp: '',
   },
+  udpIntegrations: [],
   gridStates: {},
 };
 
@@ -463,6 +491,39 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       settings: {
         ...state.settings,
         spectrum: { ...state.settings.spectrum, ...spectrum },
+      },
+      isDirty: true,
+    })),
+
+  // UDP integrations
+  addUdpIntegration: (type) => {
+    const integration = createUdpIntegration(type, get().settings.udpIntegrations);
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        udpIntegrations: [...state.settings.udpIntegrations, integration],
+      },
+      isDirty: true,
+    }));
+    return integration.id;
+  },
+
+  updateUdpIntegration: (id, changes) =>
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        udpIntegrations: state.settings.udpIntegrations.map((i) =>
+          i.id === id ? { ...i, ...changes, id } : i
+        ),
+      },
+      isDirty: true,
+    })),
+
+  removeUdpIntegration: (id) =>
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        udpIntegrations: state.settings.udpIntegrations.filter((i) => i.id !== id),
       },
       isDirty: true,
     })),
@@ -630,6 +691,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
           header: { ...defaultSettings.header, ...settings.header },
           ai: { ...defaultSettings.ai, ...settings.ai },
           spectrum: { ...defaultSettings.spectrum, ...settings.spectrum },
+          udpIntegrations: Array.isArray(settings.udpIntegrations)
+            ? settings.udpIntegrations.map(normalizeUdpIntegration)
+            : defaultSettings.udpIntegrations,
           gridStates: { ...defaultSettings.gridStates, ...settings.gridStates },
         };
         set({ settings: mergedSettings, isDirty: false, isLoaded: true });

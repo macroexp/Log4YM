@@ -18,6 +18,66 @@ describe('appStore', () => {
       dxClusterMapEnabled: false,
       hoveredSpotId: null,
       callsignMapImages: [],
+      udpIntegrationStatuses: {},
+      pendingWsjtxQso: null,
+      wsjtxQsoInProgress: null,
+      lastLoggedQso: null,
+    });
+  });
+
+  describe('UDP integrations', () => {
+    const status = (integrationId: string, name: string) => ({
+      integrationId, name, type: 'Wsjtx' as const,
+      enabled: true, listening: true, port: 2237, multicast: false, errorMessage: null,
+      clientId: 'WSJT-X', clientVersion: '2.7.0', lastMessageUtc: '2026-12-12T20:15:00Z',
+      lastLoggedCallsign: null, lastLogResult: null,
+    });
+
+    it('stores a status per integration', () => {
+      useAppStore.getState().setUdpIntegrationStatus(status('a', 'Rig 1'));
+      useAppStore.getState().setUdpIntegrationStatus(status('b', 'Rig 2'));
+
+      const statuses = useAppStore.getState().udpIntegrationStatuses;
+      expect(Object.keys(statuses)).toEqual(['a', 'b']);
+      expect(statuses.b.name).toBe('Rig 2');
+    });
+
+    it('replaces the status of the same integration', () => {
+      useAppStore.getState().setUdpIntegrationStatus(status('a', 'Rig 1'));
+      useAppStore.getState().setUdpIntegrationStatus({ ...status('a', 'Rig 1'), lastLogResult: 'Logged' });
+
+      expect(useAppStore.getState().udpIntegrationStatuses.a.lastLogResult).toBe('Logged');
+    });
+
+    it('holds a QSO in progress until it is cleared', () => {
+      const live = {
+        integrationName: 'WSJT-X', sourceId: 'JTDX', dxCall: 'K1ABC', dxGrid: 'FN42', band: '20m',
+        frequency: 14075.5, mode: 'FT8', reportSent: '-10', transmitting: true,
+      };
+      useAppStore.getState().setWsjtxQsoInProgress(live);
+      expect(useAppStore.getState().wsjtxQsoInProgress).toEqual(live);
+
+      useAppStore.getState().setWsjtxQsoInProgress(null);
+      expect(useAppStore.getState().wsjtxQsoInProgress).toBeNull();
+    });
+
+    it('remembers the last logged QSO', () => {
+      const logged = { id: 'q1', callsign: 'K1ABC', qsoDate: '2026-12-12T20:15:00Z', timeOn: '201500', band: '20m', mode: 'FT8' };
+      useAppStore.getState().setLastLoggedQso(logged);
+      expect(useAppStore.getState().lastLoggedQso).toEqual(logged);
+    });
+
+    it('holds a pending WSJT-X QSO until it is cleared', () => {
+      const qso = {
+        integrationName: 'WSJT-X', sourceId: 'WSJT-X', callsign: 'K1ABC', qsoDate: '2026-12-12T20:15:00Z', timeOn: '201500',
+        band: '20m', mode: 'FT8', frequency: 14075.1, rstSent: '-10', rstRcvd: '-12',
+        name: null, grid: 'FN42', comment: null,
+      };
+      useAppStore.getState().setPendingWsjtxQso(qso);
+      expect(useAppStore.getState().pendingWsjtxQso).toEqual(qso);
+
+      useAppStore.getState().setPendingWsjtxQso(null);
+      expect(useAppStore.getState().pendingWsjtxQso).toBeNull();
     });
   });
 

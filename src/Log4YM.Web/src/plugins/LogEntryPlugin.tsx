@@ -7,6 +7,7 @@ import { useAppStore } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { GlassPanel } from '../components/GlassPanel';
 import { getCountryFlag } from '../core/countryFlags';
+import { wsjtxQsoToLogEntry, wsjtxInProgressToLogEntry, wsjtxSourceLabel, withCurrentOption } from '../utils/wsjtxPrefill';
 
 // Helper to format date for input
 const formatDateForInput = (date: Date): string => {
@@ -97,7 +98,7 @@ function RstCombobox({ value, onChange, options, className }: {
 export function LogEntryPlugin() {
   const queryClient = useQueryClient();
   const { focusCallsign, persistCallsignMapImage } = useSignalR();
-  const { focusedCallsignInfo, radioStates, selectedRadioId, isLookingUpCallsign, setFocusedCallsign, setFocusedCallsignInfo, setLogHistoryCallsignFilter, clearCallsignFromAllControls, selectedSpot, setSelectedSpot, addCallsignMapImage } = useAppStore();
+  const { focusedCallsignInfo, radioStates, selectedRadioId, isLookingUpCallsign, setFocusedCallsign, setFocusedCallsignInfo, setLogHistoryCallsignFilter, clearCallsignFromAllControls, selectedSpot, setSelectedSpot, addCallsignMapImage, pendingWsjtxQso, setPendingWsjtxQso, wsjtxQsoInProgress, setWsjtxQsoInProgress, lastLoggedQso } = useAppStore();
   const { settings, updateRadioSettings } = useSettingsStore();
   const followRadio = settings.radio.followRadio;
 
@@ -125,6 +126,13 @@ export function LogEntryPlugin() {
   // Name state - locked means it auto-fills from QRZ
   const [nameLocked, setNameLocked] = useState(true);
 
+  // Set while the form holds a QSO from WSJT-X (shows a banner; cleared on log/clear).
+  // 'following': QSO in progress; 'loaded': logged in WSJT-X, waiting for review.
+  const [wsjtxBanner, setWsjtxBanner] = useState<{ kind: 'following' | 'loaded'; source: string; callsign: string } | null>(null);
+  // A WSJT-X prefill sets mode and reports together; stop the mode-change effect
+  // from replacing those reports with the default 59/599.
+  const skipRstResetRef = useRef(false);
+
   // Update time every second when locked
   useEffect(() => {
     if (timeLocked) {
@@ -146,8 +154,12 @@ export function LogEntryPlugin() {
   // Get current radio state
   const currentRadioState = selectedRadioId ? radioStates.get(selectedRadioId) : null;
 
-  // Auto-populate from radio state when followRadio is enabled
+  // Auto-populate from radio state when followRadio is enabled.
+  // Paused while the panel holds a QSO from WSJT-X: WSJT-X knows the real mode (the rig
+  // reports a data mode such as PKTUSB, which maps to SSB) and frequency, and a mode change
+  // here would reset the reports. Resumes when that QSO is logged or cleared.
   useEffect(() => {
+    if (wsjtxBanner) return;
     if (followRadio && currentRadioState) {
       const frequencyKhz = (currentRadioState.frequencyHz / 1000).toFixed(3);
       setFormData(prev => ({
@@ -157,7 +169,8 @@ export function LogEntryPlugin() {
         mode: normalizeMode(currentRadioState.mode) || prev.mode,
       }));
     }
-  }, [followRadio, currentRadioState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followRadio, currentRadioState, wsjtxBanner === null]);
 
   // Auto-populate name from QRZ when nameLocked is true
   useEffect(() => {
@@ -189,8 +202,13 @@ export function LogEntryPlugin() {
     }
   }, [selectedSpot, setSelectedSpot]);
 
+
   // Update RST defaults when mode changes
   useEffect(() => {
+    if (skipRstResetRef.current) {
+      skipRstResetRef.current = false;
+      return;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const defaultRst = getDefaultRst(formData.mode);
     setFormData(prev => ({
@@ -268,6 +286,11 @@ export function LogEntryPlugin() {
       }
       // Clear callsign from all controls (QRZ profile, rotator, log history filter, etc.)
       clearCallsignFromAllControls();
+      // A WSJT-X QSO carried its own time; go back to following the clock
+      if (wsjtxBanner) {
+        setWsjtxBanner(null);
+        setTimeLocked(true);
+      }
       // Clear form
       setFormData({
         ...formData,
@@ -299,6 +322,41 @@ export function LogEntryPlugin() {
     }
   }, [focusCallsign, setFocusedCallsign, setFocusedCallsignInfo, setLogHistoryCallsignFilter]);
 
+  // Load a QSO logged in WSJT-X (log mode "Prefill") for the operator to review and save
+  useEffect(() => {
+    if (!pendingWsjtxQso) return;
+    const prefill = wsjtxQsoToLogEntry(pendingWsjtxQso);
+    setPendingWsjtxQso(null);
+
+    skipRstResetRef.current = prefill.mode !== formData.mode;
+    setTimeLocked(false);
+    setQsoDate(prefill.qsoDate);
+    setQsoTime(prefill.qsoTime);
+    if (prefill.name) setNameLocked(false);
+
+    setFormData(prev => ({
+      ...prev,
+      band: prefill.band || prev.band,
+      mode: prefill.mode || prev.mode,
+      frequency: prefill.frequency || prev.frequency,
+      rstSent: prefill.rstSent,
+      rstSentPlus: '',
+      rstRcvd: prefill.rstRcvd,
+      rstRcvdPlus: '',
+      name: prefill.name,
+      grid: prefill.grid,
+      comment: prefill.comment,
+    }));
+    setWsjtxBanner({
+      kind: 'loaded',
+      source: wsjtxSourceLabel(pendingWsjtxQso.sourceId, pendingWsjtxQso.integrationName),
+      callsign: prefill.callsign,
+    });
+    // Same path as typing the callsign: QRZ lookup, map, log history filter
+    handleCallsignChange(prefill.callsign);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingWsjtxQso]);
+
   const handleClear = useCallback(() => {
     setFormData({
       callsign: '',
@@ -316,8 +374,49 @@ export function LogEntryPlugin() {
     });
     setTimeLocked(true);
     setNameLocked(true);
+    setWsjtxBanner(null);
     clearCallsignFromAllControls();
   }, [formData.band, formData.mode, formData.frequency, followRadio, currentRadioState, clearCallsignFromAllControls]);
+
+  // Follow a QSO as it starts in WSJT-X / JTDX: fill the call (which triggers the QRZ lookup),
+  // band, frequency, mode, grid and the report being sent. Name, comment, notes and time are
+  // left for the operator.
+  useEffect(() => {
+    if (!wsjtxQsoInProgress) return;
+    const live = wsjtxInProgressToLogEntry(wsjtxQsoInProgress);
+    setWsjtxQsoInProgress(null);
+    if (!live.callsign) return;
+    // Don't replace a logged QSO that is waiting for review
+    if (wsjtxBanner?.kind === 'loaded') return;
+
+    skipRstResetRef.current = Boolean(live.mode) && live.mode !== formData.mode;
+    setFormData(prev => ({
+      ...prev,
+      band: live.band || prev.band,
+      mode: live.mode || prev.mode,
+      frequency: live.frequency || prev.frequency,
+      grid: live.grid,
+      rstSent: live.rstSent || prev.rstSent,
+      rstSentPlus: '',
+    }));
+    setWsjtxBanner({
+      kind: 'following',
+      source: wsjtxSourceLabel(wsjtxQsoInProgress.sourceId, wsjtxQsoInProgress.integrationName),
+      callsign: live.callsign,
+    });
+    if (live.callsign !== formData.callsign) {
+      handleCallsignChange(live.callsign);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsjtxQsoInProgress]);
+
+  // When a followed QSO is saved elsewhere (WSJT-X auto-log), clear the panel for the next one
+  useEffect(() => {
+    if (!lastLoggedQso || wsjtxBanner?.kind !== 'following') return;
+    if (lastLoggedQso.callsign.toUpperCase() !== wsjtxBanner.callsign) return;
+    handleClear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastLoggedQso]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -380,6 +479,19 @@ export function LogEntryPlugin() {
       }
     >
       <form onSubmit={handleSubmit} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); handleClear(); } }} className="p-3 space-y-3">
+        {wsjtxBanner && (
+          <div
+            className="flex items-center gap-2 px-2 py-1.5 text-xs font-ui rounded bg-accent-primary/15 text-accent-primary border border-accent-primary/30"
+            data-testid="wsjtx-prefill-banner"
+          >
+            <Radio className={`w-3.5 h-3.5 flex-shrink-0 ${wsjtxBanner.kind === 'following' ? 'animate-pulse' : ''}`} />
+            <span className="flex-1">
+              {wsjtxBanner.kind === 'following'
+                ? `Following ${wsjtxBanner.source} — QSO in progress.`
+                : `Loaded from ${wsjtxBanner.source} — review and log it.`}
+            </span>
+          </div>
+        )}
         {/* Callsign, Band, Mode on one line */}
         <div className="flex gap-2 items-end">
           <div className="flex-1">
@@ -417,7 +529,7 @@ export function LogEntryPlugin() {
                 followRadio && currentRadioState ? 'border-accent-success/30' : ''
               }`}
             >
-              {BANDS.map(band => (
+              {withCurrentOption(BANDS, formData.band).map(band => (
                 <option key={band} value={band}>{band}</option>
               ))}
             </select>
@@ -436,7 +548,7 @@ export function LogEntryPlugin() {
                 followRadio && currentRadioState ? 'border-accent-success/30' : ''
               }`}
             >
-              {MODES.map(mode => (
+              {withCurrentOption(MODES, formData.mode).map(mode => (
                 <option key={mode} value={mode}>{mode}</option>
               ))}
             </select>

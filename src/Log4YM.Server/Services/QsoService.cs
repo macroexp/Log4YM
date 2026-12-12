@@ -62,6 +62,64 @@ public class QsoService : IQsoService
             }
         };
 
+        return await PersistAndBroadcastAsync(qso);
+    }
+
+    public async Task<QsoResponse> CreateFromQsoAsync(Qso qso)
+    {
+        qso.Callsign = qso.Callsign.ToUpperInvariant();
+        return await PersistAndBroadcastAsync(qso);
+    }
+
+    public async Task<QsoResponse?> FindDuplicateAsync(Qso qso, TimeSpan window)
+    {
+        // The repository search matches callsigns by substring and treats ToDate as a whole
+        // day, so it is only used to narrow the candidates; the exact match happens here.
+        var from = qso.QsoDate - window;
+        var to = (qso.QsoDate + window).Date;
+        var (candidates, _) = await _repository.SearchAsync(new QsoSearchRequest(
+            Callsign: qso.Callsign,
+            Band: qso.Band,
+            FromDate: from,
+            ToDate: to,
+            Limit: 200));
+
+        var mode = EffectiveMode(qso);
+        var when = AsUtc(qso.QsoDate);
+        var match = candidates.FirstOrDefault(c =>
+            string.Equals(c.Callsign, qso.Callsign, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(c.Band, qso.Band, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(EffectiveMode(c), mode, StringComparison.OrdinalIgnoreCase) &&
+            (AsUtc(c.QsoDate) - when).Duration() <= window);
+
+        return match is null ? null : MapToResponse(match);
+    }
+
+    /// <summary>
+    /// LiteDB hands stored dates back as local time; compare everything in UTC.
+    /// </summary>
+    private static DateTime AsUtc(DateTime value) =>
+        value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    /// <summary>
+    /// ADIF logs FT4 (and other newer modes) as MODE=MFSK with the real mode in SUBMODE,
+    /// while the Log Entry panel saves MODE=FT4. Compare on the submode when there is one
+    /// so the two forms count as the same mode.
+    /// </summary>
+    internal static string EffectiveMode(Qso qso)
+    {
+        if (qso.AdifExtra != null &&
+            qso.AdifExtra.TryGetValue("submode", out var submode) &&
+            submode.IsString &&
+            !string.IsNullOrWhiteSpace(submode.AsString))
+        {
+            return submode.AsString;
+        }
+        return qso.Mode;
+    }
+
+    private async Task<QsoResponse> PersistAndBroadcastAsync(Qso qso)
+    {
         var created = await _repository.CreateAsync(qso);
 
         // Update spot status cache incrementally
@@ -82,7 +140,7 @@ public class QsoService : IQsoService
             created.Frequency,
             created.RstSent,
             created.RstRcvd,
-            created.Station?.Grid
+            created.Grid ?? created.Station?.Grid
         ));
 
         return MapToResponse(created);

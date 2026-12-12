@@ -178,6 +178,115 @@ describe('settingsStore', () => {
     });
   });
 
+  describe('UDP integrations', () => {
+    beforeEach(() => {
+      useSettingsStore.getState().resetSettings();
+      useSettingsStore.setState({ isDirty: false });
+    });
+
+    it('starts with no integrations', () => {
+      expect(useSettingsStore.getState().settings.udpIntegrations).toEqual([]);
+    });
+
+    it('adds a disabled WSJT-X integration with defaults and returns its id', () => {
+      const id = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+
+      const [added] = useSettingsStore.getState().settings.udpIntegrations;
+      expect(added).toMatchObject({
+        id,
+        type: 'Wsjtx',
+        name: 'WSJT-X',
+        enabled: false,
+        listenPort: 2237,
+        multicastEnabled: false,
+        multicastAddress: '224.0.0.1',
+        forwardTo: [],
+        wsjtx: { logMode: 'AutoLog', followQsoInProgress: true },
+      });
+      expect(useSettingsStore.getState().isDirty).toBe(true);
+    });
+
+    it('gives a second instance its own name and port', () => {
+      useSettingsStore.getState().addUdpIntegration('Wsjtx');
+      useSettingsStore.getState().addUdpIntegration('Wsjtx');
+
+      const [first, second] = useSettingsStore.getState().settings.udpIntegrations;
+      expect(second.name).toBe('WSJT-X 2');
+      expect(second.listenPort).toBe(2238);
+      expect(second.id).not.toBe(first.id);
+    });
+
+    it('updates only the chosen integration', () => {
+      const a = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+      const b = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+
+      useSettingsStore.getState().updateUdpIntegration(b, { enabled: true, wsjtx: { logMode: 'Prefill', followQsoInProgress: true } });
+
+      const list = useSettingsStore.getState().settings.udpIntegrations;
+      expect(list.find((i) => i.id === b)).toMatchObject({ enabled: true, wsjtx: { logMode: 'Prefill', followQsoInProgress: true } });
+      expect(list.find((i) => i.id === a)).toMatchObject({ enabled: false, wsjtx: { logMode: 'AutoLog', followQsoInProgress: true } });
+    });
+
+    it('does not let an update change the id', () => {
+      const id = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+
+      useSettingsStore.getState().updateUdpIntegration(id, { id: 'other', name: 'Rig 1' });
+
+      expect(useSettingsStore.getState().settings.udpIntegrations[0]).toMatchObject({ id, name: 'Rig 1' });
+    });
+
+    it('removes an integration', () => {
+      const a = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+      const b = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+      useSettingsStore.setState({ isDirty: false });
+
+      useSettingsStore.getState().removeUdpIntegration(a);
+
+      expect(useSettingsStore.getState().settings.udpIntegrations.map((i) => i.id)).toEqual([b]);
+      expect(useSettingsStore.getState().isDirty).toBe(true);
+    });
+
+    it('loads saved integrations, filling missing fields', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          udpIntegrations: [
+            { id: 'rig1', type: 'Wsjtx', name: 'Rig 1', enabled: true, listenPort: 2240, wsjtx: { logMode: 'Prefill' } },
+            { id: 'rig2', type: 'Wsjtx', name: 'Rig 2', forwardTo: null, wsjtx: null },
+          ],
+        }),
+      });
+
+      await useSettingsStore.getState().loadSettings();
+
+      const [rig1, rig2] = useSettingsStore.getState().settings.udpIntegrations;
+      expect(rig1).toMatchObject({ id: 'rig1', enabled: true, listenPort: 2240, multicastAddress: '224.0.0.1', forwardTo: [], wsjtx: { logMode: 'Prefill', followQsoInProgress: true } });
+      expect(rig2).toMatchObject({ id: 'rig2', enabled: false, listenPort: 2237, forwardTo: [], wsjtx: { logMode: 'AutoLog', followQsoInProgress: true } });
+    });
+
+    it('gives settings saved before the feature an empty list', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ station: { callsign: 'EI2KC' } }) });
+
+      await useSettingsStore.getState().loadSettings();
+
+      expect(useSettingsStore.getState().settings.udpIntegrations).toEqual([]);
+    });
+
+    it('sends integrations when saving', async () => {
+      useSettingsStore.setState({ isLoaded: true });
+      const id = useSettingsStore.getState().addUdpIntegration('Wsjtx');
+      useSettingsStore.getState().updateUdpIntegration(id, { enabled: true });
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+
+      await useSettingsStore.getState().saveSettings();
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.udpIntegrations).toEqual([
+        expect.objectContaining({ id, type: 'Wsjtx', enabled: true, listenPort: 2237, wsjtx: { logMode: 'AutoLog', followQsoInProgress: true } }),
+      ]);
+    });
+  });
+
   describe('isLoaded guard', () => {
     it('prevents saving when not loaded', async () => {
       const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

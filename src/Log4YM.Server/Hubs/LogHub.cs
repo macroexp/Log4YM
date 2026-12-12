@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.SignalR;
 using Log4YM.Contracts.Events;
 using Log4YM.Contracts.Models;
 using Log4YM.Server.Services;
+using Log4YM.Server.Services.Udp;
 using Log4YM.Server.Core.Database;
 using Log4YM.Server.Native.Hamlib;
 
@@ -75,6 +76,11 @@ public interface ILogHubClient
 
     // Spectrum events
     Task OnSpectrumData(SpectrumDataEvent evt);
+
+    // UDP integrations (WSJT-X / JTDX / MSHV, ...)
+    Task OnUdpIntegrationStatus(UdpIntegrationStatusEvent evt);
+    Task OnWsjtxQsoPrefill(WsjtxQsoPrefillEvent evt);
+    Task OnWsjtxQsoInProgress(WsjtxQsoInProgressEvent evt);
 }
 
 public class LogHub : Hub<ILogHubClient>
@@ -94,6 +100,7 @@ public class LogHub : Hub<ILogHubClient>
     private readonly ICallsignImageRepository _imageRepository;
     private readonly IDbContext _dbContext;
     private readonly IRadioConfigRepository _radioConfigRepository;
+    private readonly UdpIntegrationService _udpIntegrationService;
 
     public LogHub(
         ILogger<LogHub> logger,
@@ -110,8 +117,10 @@ public class LogHub : Hub<ILogHubClient>
         CwKeyerService cwKeyerService,
         ICallsignImageRepository imageRepository,
         IDbContext dbContext,
-        IRadioConfigRepository radioConfigRepository)
+        IRadioConfigRepository radioConfigRepository,
+        UdpIntegrationService udpIntegrationService)
     {
+        _udpIntegrationService = udpIntegrationService;
         _logger = logger;
         _antennaGeniusService = antennaGeniusService;
         _pgxlService = pgxlService;
@@ -415,6 +424,16 @@ public class LogHub : Hub<ILogHubClient>
         _logger.LogDebug("Client requested rotator status");
         var status = _rotatorService.GetCurrentStatus();
         await Clients.Caller.OnRotatorPosition(status);
+    }
+
+    // UDP integration methods
+
+    public async Task RequestUdpIntegrationStatuses()
+    {
+        foreach (var status in _udpIntegrationService.GetStatuses())
+        {
+            await Clients.Caller.OnUdpIntegrationStatus(status);
+        }
     }
 
     // Antenna Genius methods

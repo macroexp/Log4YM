@@ -218,6 +218,12 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<SpectrumService>()
 // Register CW Keyer service
 builder.Services.AddSingleton<CwKeyerService>();
 
+// Register UDP integrations (WSJT-X / JTDX / MSHV, ...). Each protocol is an IUdpProtocol.
+builder.Services.AddScoped<Log4YM.Server.Services.Udp.Wsjtx.IWsjtxQsoHandler, Log4YM.Server.Services.Udp.Wsjtx.WsjtxQsoHandler>();
+builder.Services.AddSingleton<Log4YM.Server.Services.Udp.IUdpProtocol, Log4YM.Server.Services.Udp.Wsjtx.WsjtxUdpProtocol>();
+builder.Services.AddSingleton<Log4YM.Server.Services.Udp.UdpIntegrationService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Log4YM.Server.Services.Udp.UdpIntegrationService>());
+
 var app = builder.Build();
 
 // Configure middleware
