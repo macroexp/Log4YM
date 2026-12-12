@@ -354,10 +354,10 @@ public partial class AdifService : IAdifService
         {
             var paddedTime = timeStr.PadRight(6, '0')[..6];
             if (!DateTime.TryParseExact($"{dateStr}{paddedTime}", "yyyyMMddHHmmss",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out qsoDateTime))
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out qsoDateTime))
             {
                 if (!DateTime.TryParseExact(dateStr, "yyyyMMdd",
-                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out qsoDateTime))
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out qsoDateTime))
                 {
                     _logger.LogWarning("Skipping ADIF record for {Call}: invalid date format", call);
                     return null;
@@ -367,7 +367,7 @@ public partial class AdifService : IAdifService
         else
         {
             if (!DateTime.TryParseExact(dateStr, "yyyyMMdd",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out qsoDateTime))
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out qsoDateTime))
             {
                 _logger.LogWarning("Skipping ADIF record for {Call}: invalid date format", call);
                 return null;
@@ -662,7 +662,7 @@ public partial class AdifService : IAdifService
     {
         if (string.IsNullOrEmpty(dateStr)) return null;
         return DateTime.TryParseExact(dateStr, "yyyyMMdd",
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date) ? date : null;
     }
 
     private static string FormatTime(string? time)
