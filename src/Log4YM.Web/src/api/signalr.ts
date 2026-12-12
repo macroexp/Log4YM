@@ -641,6 +641,7 @@ export interface WsjtxQsoInProgressEvent {
   mode: string | null;
   reportSent: string | null;
   transmitting: boolean;
+  reportReceived?: string | null;  // decoded from the other station's message, e.g. "-12"
 }
 
 // Spectrum types

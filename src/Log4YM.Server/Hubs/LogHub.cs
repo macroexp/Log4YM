@@ -157,18 +157,22 @@ public class LogHub : Hub<ILogHubClient>
         _logger.LogDebug("Callsign focused: {Callsign} from {Source}", evt.Callsign, evt.Source);
         await Clients.Others.OnCallsignFocused(evt);
 
-        // Perform QRZ lookup
+        // Perform QRZ lookup. A grid sent with the focus (e.g. from WSJT-X) places the station
+        // on the map even when QRZ has no coordinates or isn't configured.
         try
         {
             var info = await _qrzService.LookupCallsignAsync(evt.Callsign);
-            if (info != null)
+            var (grid, latitude, longitude) = CallsignLocator.Resolve(
+                info?.Latitude, info?.Longitude, info?.Grid, evt.Grid);
+
+            if (info != null || latitude.HasValue)
             {
                 // Calculate bearing from station location
                 double? bearing = null;
                 double? distance = null;
 
                 var settings = await _settingsRepository.GetAsync();
-                if (settings?.Station != null && info.Latitude.HasValue && info.Longitude.HasValue
+                if (settings?.Station != null && latitude.HasValue && longitude.HasValue
                     && settings.Station.Latitude.HasValue && settings.Station.Longitude.HasValue)
                 {
                     // Normalize station coordinates in case they were stored in microdegree format
@@ -177,8 +181,8 @@ public class LogHub : Hub<ILogHubClient>
 
                     if (stationLat.HasValue && stationLon.HasValue && stationLat != 0 && stationLon != 0)
                     {
-                        bearing = CalculateBearing(stationLat.Value, stationLon.Value, info.Latitude.Value, info.Longitude.Value);
-                        distance = CalculateDistance(stationLat.Value, stationLon.Value, info.Latitude.Value, info.Longitude.Value);
+                        bearing = CalculateBearing(stationLat.Value, stationLon.Value, latitude.Value, longitude!.Value);
+                        distance = CalculateDistance(stationLat.Value, stationLon.Value, latitude.Value, longitude.Value);
 
                         // Log if coordinates were normalized (helps diagnose issues)
                         if (stationLat != settings.Station.Latitude || stationLon != settings.Station.Longitude)
@@ -190,23 +194,23 @@ public class LogHub : Hub<ILogHubClient>
                 }
 
                 var lookedUpEvent = new CallsignLookedUpEvent(
-                    Callsign: info.Callsign,
-                    Name: BuildFullName(info.FirstName, info.Name),
-                    Grid: info.Grid,
-                    Latitude: info.Latitude,
-                    Longitude: info.Longitude,
-                    Country: info.Country,
-                    Dxcc: info.Dxcc,
-                    CqZone: info.CqZone,
-                    ItuZone: info.ItuZone,
-                    State: info.State,
-                    ImageUrl: info.ImageUrl,
+                    Callsign: info?.Callsign ?? evt.Callsign.ToUpperInvariant(),
+                    Name: info == null ? null : BuildFullName(info.FirstName, info.Name),
+                    Grid: grid,
+                    Latitude: latitude,
+                    Longitude: longitude,
+                    Country: info?.Country ?? CtyService.GetCountryFromCallsign(evt.Callsign).Country,
+                    Dxcc: info?.Dxcc,
+                    CqZone: info?.CqZone,
+                    ItuZone: info?.ItuZone,
+                    State: info?.State,
+                    ImageUrl: info?.ImageUrl,
                     Bearing: bearing,
                     Distance: distance
                 );
 
                 _logger.LogDebug("Callsign looked up: {Callsign} -> {Name}, {Country}, Bearing: {Bearing}°",
-                    info.Callsign, info.Name, info.Country, bearing?.ToString("F0") ?? "N/A");
+                    lookedUpEvent.Callsign, lookedUpEvent.Name, lookedUpEvent.Country, bearing?.ToString("F0") ?? "N/A");
 
                 await Clients.All.OnCallsignLookedUp(lookedUpEvent);
             }

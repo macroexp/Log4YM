@@ -982,5 +982,6 @@ public record WsjtxQsoInProgressEvent(
     double Frequency,
     string? Mode,
     string? ReportSent,
-    bool Transmitting
+    bool Transmitting,
+    string? ReportReceived = null
 );

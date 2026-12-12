@@ -263,27 +263,32 @@ export function LogEntryPlugin() {
     updateRadioSettings({ followRadio: !followRadio });
   };
 
+  // Save the focused callsign to the map overlay (only logged QSOs persist on the map).
+  // Call BEFORE clearing the panel, which clears the focused callsign.
+  const saveFocusedCallsignToMap = () => {
+    const info = useAppStore.getState().focusedCallsignInfo;
+    if (info?.latitude != null && info?.longitude != null) {
+      const mapImage = {
+        callsign: info.callsign,
+        imageUrl: info.imageUrl ?? undefined,
+        latitude: info.latitude,
+        longitude: info.longitude,
+        name: info.name ?? undefined,
+        country: info.country ?? undefined,
+        grid: info.grid ?? undefined,
+        savedAt: new Date().toISOString(),
+      };
+      addCallsignMapImage(mapImage);
+      persistCallsignMapImage(mapImage).catch(() => {});
+    }
+  };
+
   const createQso = useMutation({
     mutationFn: (data: CreateQsoRequest) => api.createQso(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['qsos'] });
       queryClient.invalidateQueries({ queryKey: ['statistics'] });
-      // Save focused callsign to map overlay BEFORE clearing (only logged QSOs persist on map)
-      const info = useAppStore.getState().focusedCallsignInfo;
-      if (info?.latitude != null && info?.longitude != null) {
-        const mapImage = {
-          callsign: info.callsign,
-          imageUrl: info.imageUrl ?? undefined,
-          latitude: info.latitude,
-          longitude: info.longitude,
-          name: info.name ?? undefined,
-          country: info.country ?? undefined,
-          grid: info.grid ?? undefined,
-          savedAt: new Date().toISOString(),
-        };
-        addCallsignMapImage(mapImage);
-        persistCallsignMapImage(mapImage).catch(() => {});
-      }
+      saveFocusedCallsignToMap();
       // Clear callsign from all controls (QRZ profile, rotator, log history filter, etc.)
       clearCallsignFromAllControls();
       // A WSJT-X QSO carried its own time; go back to following the clock
@@ -306,7 +311,8 @@ export function LogEntryPlugin() {
     },
   });
 
-  const handleCallsignChange = useCallback(async (value: string) => {
+  // `grid` = the station's on-air grid (from WSJT-X), used to place it when QRZ can't
+  const handleCallsignChange = useCallback(async (value: string, grid?: string) => {
     const callsign = value.toUpperCase();
     setFormData(prev => ({ ...prev, callsign }));
 
@@ -314,7 +320,7 @@ export function LogEntryPlugin() {
     setLogHistoryCallsignFilter(callsign.length > 0 ? callsign : null);
 
     if (callsign.length >= 3) {
-      await focusCallsign(callsign, 'log-entry');
+      await focusCallsign(callsign, 'log-entry', grid || undefined);
     } else {
       // Clear the focused callsign info when callsign is cleared or too short
       setFocusedCallsign(null);
@@ -353,7 +359,7 @@ export function LogEntryPlugin() {
       callsign: prefill.callsign,
     });
     // Same path as typing the callsign: QRZ lookup, map, log history filter
-    handleCallsignChange(prefill.callsign);
+    handleCallsignChange(prefill.callsign, prefill.grid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingWsjtxQso]);
 
@@ -395,17 +401,20 @@ export function LogEntryPlugin() {
       band: live.band || prev.band,
       mode: live.mode || prev.mode,
       frequency: live.frequency || prev.frequency,
-      grid: live.grid,
+      grid: live.grid || prev.grid,
       rstSent: live.rstSent || prev.rstSent,
       rstSentPlus: '',
+      // The other station's report arrives mid-QSO; until then keep what is there
+      ...(live.rstRcvd ? { rstRcvd: live.rstRcvd, rstRcvdPlus: '' } : {}),
     }));
     setWsjtxBanner({
       kind: 'following',
       source: wsjtxSourceLabel(wsjtxQsoInProgress.sourceId, wsjtxQsoInProgress.integrationName),
       callsign: live.callsign,
     });
-    if (live.callsign !== formData.callsign) {
-      handleCallsignChange(live.callsign);
+    // Look the call up when it changes, or again once its grid is known (to place it on the map)
+    if (live.callsign !== formData.callsign || (live.grid && live.grid !== formData.grid)) {
+      handleCallsignChange(live.callsign, live.grid);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsjtxQsoInProgress]);
@@ -414,6 +423,7 @@ export function LogEntryPlugin() {
   useEffect(() => {
     if (!lastLoggedQso || wsjtxBanner?.kind !== 'following') return;
     if (lastLoggedQso.callsign.toUpperCase() !== wsjtxBanner.callsign) return;
+    saveFocusedCallsignToMap();
     handleClear();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastLoggedQso]);

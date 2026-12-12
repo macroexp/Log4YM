@@ -389,11 +389,12 @@ export function useSignalR() {
     setLookingUpCallsign,
   } = useAppStore();
 
-  const focusCallsign = useCallback(async (callsign: string, source: string) => {
+  /** Look up a callsign. `grid` (e.g. from WSJT-X) places it on the map when QRZ can't. */
+  const focusCallsign = useCallback(async (callsign: string, source: string, grid?: string) => {
     setFocusedCallsign(callsign);
     setFocusedCallsignInfo(null); // Clear old info to prevent stale data showing
     setLookingUpCallsign(true);
-    await signalRService.focusCallsign({ callsign, source });
+    await signalRService.focusCallsign(grid ? { callsign, source, grid } : { callsign, source });
   }, [setFocusedCallsign, setFocusedCallsignInfo, setLookingUpCallsign]);
 
   const selectSpot = useCallback(async (dxCall: string, frequency: number, mode?: string) => {
