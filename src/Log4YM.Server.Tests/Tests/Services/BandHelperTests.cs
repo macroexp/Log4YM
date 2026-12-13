@@ -121,4 +121,39 @@ public class BandHelperTests
     {
         BandHelper.GetBand(-14_000_000).Should().Be("Unknown");
     }
+
+    [Theory]
+    [InlineData(136_000, "2190m")]
+    [InlineData(475_000, "630m")]
+    [InlineData(502_000, "560m")]
+    [InlineData(5_357_000, "60m")]
+    [InlineData(5_100_000, "60m")]   // the ADIF 60m range is wider than the US channels
+    [InlineData(40_680_000, "8m")]
+    [InlineData(60_000_000, "5m")]
+    [InlineData(70_200_000, "4m")]
+    [InlineData(223_500_000, "1.25m")]
+    [InlineData(903_100_000, "33cm")]
+    [InlineData(1_296_200_000, "23cm")]
+    [InlineData(2_320_200_000, "13cm")]
+    [InlineData(3_400_100_000, "9cm")]
+    [InlineData(5_760_100_000, "6cm")]
+    [InlineData(10_368_100_000, "3cm")]
+    [InlineData(24_048_100_000, "1.25cm")]
+    [InlineData(47_088_100_000, "6mm")]
+    [InlineData(76_032_100_000, "4mm")]
+    [InlineData(122_250_000_000, "2.5mm")]
+    [InlineData(134_928_000_000, "2mm")]
+    [InlineData(241_920_000_000, "1mm")]
+    [InlineData(400_000_000_000, "submm")]
+    public void GetBand_KnowsEveryAdifBand(long frequencyHz, string expectedBand)
+    {
+        BandHelper.GetBand(frequencyHz).Should().Be(expectedBand);
+    }
+
+    [Fact]
+    public void GetBand_6mUpperEdgeStays6m_And5mStartsAboveIt()
+    {
+        BandHelper.GetBand(54_000_000).Should().Be("6m");
+        BandHelper.GetBand(54_000_001).Should().Be("5m");
+    }
 }

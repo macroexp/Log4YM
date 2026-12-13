@@ -14,7 +14,7 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useAgGridState } from '../hooks/useAgGridState';
 import { QsoContextMenu } from '../components/logHistory/QsoContextMenu';
 import { QsoInfoCard } from '../components/logHistory/QsoInfoCard';
-import { homeCoords, qrzUrl, qsoToMapTarget } from '../utils/logHistoryActions';
+import { homeCoords, khzToMhzInput, mhzInputToKhz, qrzUrl, qsoToMapTarget } from '../utils/logHistoryActions';
 
 // Common RST values for phone modes (SSB, AM, FM)
 const RST_PHONE = ['59', '58', '57', '56', '55', '54', '53', '52', '51'];
@@ -1274,7 +1274,7 @@ function EditQsoModal({
     timeOn: qso.timeOn,
     band: qso.band,
     mode: qso.mode,
-    frequency: qso.frequency?.toString() || '',
+    frequency: khzToMhzInput(qso.frequency), // stored in kHz, edited in MHz
     rstSent: qso.rstSent || '',
     rstRcvd: qso.rstRcvd || '',
     name: qso.station?.name || '',
@@ -1296,7 +1296,7 @@ function EditQsoModal({
       timeOn: formData.timeOn,
       band: formData.band,
       mode: formData.mode,
-      frequency: formData.frequency ? parseFloat(formData.frequency) : undefined,
+      frequency: mhzInputToKhz(formData.frequency),
       rstSent: formData.rstSent || undefined,
       rstRcvd: formData.rstRcvd || undefined,
       name: formData.name || undefined,
@@ -1393,7 +1393,7 @@ function EditQsoModal({
               <label className="block text-sm text-dark-300 mb-1 font-ui">Frequency (MHz)</label>
               <input
                 type="number"
-                step="0.001"
+                step="any"
                 value={formData.frequency}
                 onChange={(e) => setFormData({ ...formData, frequency: e.target.value })}
                 className="glass-input w-full font-mono"

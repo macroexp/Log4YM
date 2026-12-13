@@ -114,4 +114,17 @@ describe('LogHistoryPlugin — row context menu', () => {
     );
   });
 
+  it('edits the frequency in MHz and saves it in kHz', async () => {
+    renderPlugin();
+    const menu = await rightClickRow('EI6LF');
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Edit QSO' }));
+
+    const input = await screen.findByPlaceholderText('14.074');
+    expect(input).toHaveValue(14.0755);
+
+    fireEvent.change(input, { target: { value: '14.074' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+
+    await waitFor(() => expect(updateQso).toHaveBeenCalledWith('q1', expect.objectContaining({ frequency: 14074 })));
+  });
 });

@@ -218,6 +218,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<SpectrumService>()
 // Register CW Keyer service
 builder.Services.AddSingleton<CwKeyerService>();
 
+// One-time data fix: QSOs imported before March 2026 store their frequency in MHz
+builder.Services.AddHostedService<Log4YM.Server.Services.QsoFrequencyUnitMigrationService>();
+
 var app = builder.Build();
 
 // Configure middleware
