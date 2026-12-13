@@ -147,14 +147,25 @@ export interface SpectrumSettings {
   sourceIp: string;  // Optional: only accept packets from this IP (e.g. Thetis machine)
 }
 
+export type AiProvider = 'anthropic' | 'openai' | 'openai-compatible';
+
 export interface AiSettings {
-  provider: 'anthropic' | 'openai';
-  apiKey: string;
+  provider: AiProvider;
+  apiKey: string; // Optional for 'openai-compatible'
+  baseUrl: string; // OpenAI-compatible endpoint, e.g. http://localhost:11434/v1
   model: string;
   autoGenerateTalkPoints: boolean;
   includeQrzProfile: boolean;
   includeQsoHistory: boolean;
   includeSpotComments: boolean;
+}
+
+/** Whether the AI settings are complete enough to call the provider. */
+export function isAiConfigured(ai: AiSettings): boolean {
+  if (ai.provider === 'openai-compatible') {
+    return !!ai.baseUrl?.trim() && !!ai.model?.trim();
+  }
+  return !!ai.apiKey?.trim();
 }
 
 export interface Settings {
@@ -322,6 +333,7 @@ const defaultSettings: Settings = {
   ai: {
     provider: 'anthropic',
     apiKey: '',
+    baseUrl: '',
     model: 'claude-sonnet-4-5-20250929',
     autoGenerateTalkPoints: true,
     includeQrzProfile: true,
@@ -628,7 +640,14 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
             show: { ...defaultSettings.spotStatus.show, ...settings.spotStatus?.show },
           },
           header: { ...defaultSettings.header, ...settings.header },
-          ai: { ...defaultSettings.ai, ...settings.ai },
+          ai: {
+            ...defaultSettings.ai,
+            ...settings.ai,
+            // The server returns empty strings as null
+            apiKey: settings.ai?.apiKey ?? '',
+            baseUrl: settings.ai?.baseUrl ?? '',
+            model: settings.ai?.model ?? defaultSettings.ai.model,
+          },
           spectrum: { ...defaultSettings.spectrum, ...settings.spectrum },
           gridStates: { ...defaultSettings.gridStates, ...settings.gridStates },
         };

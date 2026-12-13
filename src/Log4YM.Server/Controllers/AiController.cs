@@ -39,6 +39,16 @@ public class AiController : ControllerBase
             _logger.LogWarning(ex, "Invalid AI configuration");
             return BadRequest(new { error = ex.Message });
         }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "AI provider error generating talk points for {Callsign}", request.Callsign);
+            return StatusCode(502, new { error = ex.Message });
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            _logger.LogWarning(ex, "AI provider timed out generating talk points for {Callsign}", request.Callsign);
+            return StatusCode(504, new { error = "The AI provider did not respond in time. A local model may still be loading; try again." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error generating talk points for {Callsign}", request.Callsign);
@@ -64,6 +74,16 @@ public class AiController : ControllerBase
         {
             _logger.LogWarning(ex, "Invalid AI configuration");
             return BadRequest(new { error = ex.Message });
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "AI provider error processing chat for {Callsign}", request.Callsign);
+            return StatusCode(502, new { error = ex.Message });
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            _logger.LogWarning(ex, "AI provider timed out processing chat for {Callsign}", request.Callsign);
+            return StatusCode(504, new { error = "The AI provider did not respond in time. A local model may still be loading; try again." });
         }
         catch (Exception ex)
         {
@@ -112,7 +132,8 @@ public class AiController : ControllerBase
                 await Response.WriteAsync($"data: {errorJson}\n\n");
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // A client disconnect is not an error, but an HttpClient timeout (also a cancellation) is
+        catch (Exception ex) when (ex is not OperationCanceledException || ex.InnerException is TimeoutException)
         {
             _logger.LogError(ex, "Error streaming chat for {Callsign}", request.Callsign);
             if (!Response.HasStarted)
@@ -125,13 +146,24 @@ public class AiController : ControllerBase
     }
 
     /// <summary>
-    /// Test an AI API key
+    /// Test an AI provider connection (API key, endpoint and model)
     /// </summary>
     [HttpPost("test-key")]
     [ProducesResponseType(typeof(TestApiKeyResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<TestApiKeyResponse>> TestApiKey([FromBody] TestApiKeyRequest request)
     {
         var response = await _aiService.TestApiKeyAsync(request);
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// List the models a provider offers (OpenAI-compatible servers: GET {baseUrl}/models)
+    /// </summary>
+    [HttpPost("models")]
+    [ProducesResponseType(typeof(ListAiModelsResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ListAiModelsResponse>> ListModels([FromBody] ListAiModelsRequest request)
+    {
+        var response = await _aiService.ListModelsAsync(request, HttpContext.RequestAborted);
         return Ok(response);
     }
 }

@@ -142,7 +142,8 @@ builder.Services.AddHttpClient("QRZ", client =>
 
 builder.Services.AddHttpClient("AI", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(60);
+    // Local models (Ollama, LM Studio) can take a minute or more to load on first use
+    client.Timeout = TimeSpan.FromSeconds(180);
     client.DefaultRequestHeaders.Add("User-Agent", "Log4YM/1.0");
 });
 

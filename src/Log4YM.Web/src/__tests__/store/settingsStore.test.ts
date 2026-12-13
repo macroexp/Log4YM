@@ -27,7 +27,7 @@ describe('settingsStore', () => {
         map: { tileLayer: 'dark' },
         cluster: { connections: [] },
         header: { timeFormat: '24h', sizeMultiplier: 1.0, showWeather: true, weatherLocation: '' },
-        ai: { provider: 'anthropic', apiKey: '', model: 'claude-sonnet-4-5-20250929', autoGenerateTalkPoints: true, includeQrzProfile: true, includeQsoHistory: true, includeSpotComments: false },
+        ai: { provider: 'anthropic', apiKey: '', baseUrl: '', model: 'claude-sonnet-4-5-20250929', autoGenerateTalkPoints: true, includeQrzProfile: true, includeQsoHistory: true, includeSpotComments: false },
       },
     });
   });
@@ -160,6 +160,24 @@ describe('settingsStore', () => {
       expect(settings.appearance.theme).toBe('dark');
       expect(settings.radio.tci.port).toBe(50001);
       expect(useSettingsStore.getState().isLoaded).toBe(true);
+    });
+
+    it('turns null AI strings from the server into empty strings', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          ai: { provider: 'openai-compatible', apiKey: null, baseUrl: null, model: 'llama3.2' },
+        }),
+      });
+
+      await useSettingsStore.getState().loadSettings();
+
+      const ai = useSettingsStore.getState().settings.ai;
+      expect(ai.provider).toBe('openai-compatible');
+      expect(ai.apiKey).toBe('');
+      expect(ai.baseUrl).toBe('');
+      expect(ai.model).toBe('llama3.2');
+      expect(ai.autoGenerateTalkPoints).toBe(true);
     });
 
     it('handles API error gracefully', async () => {

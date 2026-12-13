@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Bot, Send, RefreshCw, Settings, Loader2, Key, Calendar, MessageCircleQuestion } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { useAppStore } from '../store/appStore';
-import { useSettingsStore } from '../store/settingsStore';
+import { useSettingsStore, isAiConfigured } from '../store/settingsStore';
 import { GlassPanel } from '../components/GlassPanel';
 import { api, type GenerateTalkPointsResponse, type ChatMessage as ChatMessageType } from '../api/client';
 
@@ -33,11 +33,11 @@ export function ChatAiPlugin() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const callsign = focusedCallsignInfo?.callsign;
-  const hasApiKey = settings.ai.apiKey && settings.ai.apiKey.length > 0;
+  const aiConfigured = isAiConfigured(settings.ai);
 
   // Auto-generate talk points when callsign changes (if enabled)
   useEffect(() => {
-    if (callsign && hasApiKey && settings.ai.autoGenerateTalkPoints) {
+    if (callsign && aiConfigured && settings.ai.autoGenerateTalkPoints) {
       handleGenerate();
     } else if (!callsign) {
       // Clear when no callsign
@@ -127,18 +127,19 @@ export function ChatAiPlugin() {
     }
   };
 
-  // Empty state - no API key
-  if (!hasApiKey) {
+  // Empty state - AI provider not configured
+  if (!aiConfigured) {
     return (
       <GlassPanel title="Chat AI" icon={<Bot className="w-5 h-5" />}>
         <div className="p-4 h-full flex flex-col items-center justify-center">
           <Key className="w-16 h-16 text-amber-500 mb-4" />
-          <p className="text-lg font-medium text-gray-300 mb-2">API Key Required</p>
+          <p className="text-lg font-medium text-gray-300 mb-2">AI Provider Required</p>
           <p className="text-sm text-gray-500 text-center mb-6 max-w-md">
-            To use Chat AI, add your API key from OpenAI or Anthropic in the settings.
+            To use Chat AI, add an Anthropic or OpenAI API key in the settings, or point Log4YM at a
+            local or other OpenAI-compatible model such as Ollama or LM Studio.
             <br />
             <br />
-            Your key is stored locally and never sent to Log4YM servers.
+            Your settings are stored locally and never sent to Log4YM servers.
           </p>
           <button
             onClick={openSettings}

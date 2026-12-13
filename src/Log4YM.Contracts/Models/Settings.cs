@@ -390,10 +390,17 @@ public class HeaderSettings
 public class AiSettings
 {
     [BsonElement("provider")]
-    public string? Provider { get; set; } = "anthropic"; // "anthropic" | "openai"
+    public string? Provider { get; set; } = "anthropic"; // "anthropic" | "openai" | "openai-compatible"
 
     [BsonElement("apiKey")]
-    public string? ApiKey { get; set; } = string.Empty; // Stored obfuscated
+    public string? ApiKey { get; set; } = string.Empty; // Optional for "openai-compatible"
+
+    /// <summary>
+    /// Base URL of an OpenAI-compatible API (e.g. http://localhost:11434/v1 for Ollama).
+    /// Only used when Provider is "openai-compatible".
+    /// </summary>
+    [BsonElement("baseUrl")]
+    public string? BaseUrl { get; set; } = string.Empty;
 
     [BsonElement("model")]
     public string? Model { get; set; } = "claude-sonnet-4-5-20250929"; // Provider-specific model name

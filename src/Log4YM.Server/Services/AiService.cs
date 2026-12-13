@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -11,6 +12,22 @@ namespace Log4YM.Server.Services;
 
 public class AiService : IAiService
 {
+    public const string ProviderAnthropic = "anthropic";
+    public const string ProviderOpenAi = "openai";
+    public const string ProviderOpenAiCompatible = "openai-compatible";
+
+    private const string AnthropicBaseUrl = "https://api.anthropic.com/v1";
+    private const string OpenAiBaseUrl = "https://api.openai.com/v1";
+
+    private const int MaxTokens = 1024;
+    // Local reasoning models can spend over 1024 tokens thinking before they answer
+    private const int CompatibleMaxTokens = 4096;
+
+    private static readonly JsonSerializerOptions RequestJsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly ISettingsRepository _settingsRepository;
     private readonly IQsoService _qsoService;
     private readonly IQrzService _qrzService;
@@ -35,14 +52,12 @@ public class AiService : IAiService
     {
         var settings = await _settingsRepository.GetAsync() ?? new UserSettings();
         var aiSettings = settings.Ai;
-
-        if (string.IsNullOrEmpty(aiSettings.ApiKey))
-        {
-            throw new InvalidOperationException("AI API key not configured");
-        }
+        EnsureConfigured(aiSettings);
 
         // Gather context data
-        var previousQsos = await GetPreviousQsosAsync(request.Callsign);
+        var previousQsos = aiSettings.IncludeQsoHistory
+            ? await GetPreviousQsosAsync(request.Callsign)
+            : new List<PreviousQsoSummary>();
         var qrzProfile = aiSettings.IncludeQrzProfile
             ? await GetQrzProfileAsync(request.Callsign)
             : null;
@@ -76,29 +91,9 @@ public class AiService : IAiService
     {
         var settings = await _settingsRepository.GetAsync() ?? new UserSettings();
         var aiSettings = settings.Ai;
+        EnsureConfigured(aiSettings);
 
-        if (string.IsNullOrEmpty(aiSettings.ApiKey))
-        {
-            throw new InvalidOperationException("AI API key not configured");
-        }
-
-        // Gather context for this callsign
-        var previousQsos = await GetPreviousQsosAsync(request.Callsign);
-        var qrzProfile = aiSettings.IncludeQrzProfile
-            ? await GetQrzProfileAsync(request.Callsign)
-            : null;
-
-        // Build context with conversation history
-        var messages = BuildChatMessages(
-            settings.Station.Callsign,
-            request.Callsign,
-            previousQsos,
-            qrzProfile,
-            request.Question,
-            request.ConversationHistory
-        );
-
-        // Call LLM with conversation
+        var messages = await BuildChatMessagesAsync(settings, request);
         var response = await CallLlmWithMessagesAsync(aiSettings, messages);
 
         return new ChatResponse(response);
@@ -110,25 +105,9 @@ public class AiService : IAiService
     {
         var settings = await _settingsRepository.GetAsync() ?? new UserSettings();
         var aiSettings = settings.Ai;
+        EnsureConfigured(aiSettings);
 
-        if (string.IsNullOrEmpty(aiSettings.ApiKey))
-        {
-            throw new InvalidOperationException("AI API key not configured");
-        }
-
-        var previousQsos = await GetPreviousQsosAsync(request.Callsign);
-        var qrzProfile = aiSettings.IncludeQrzProfile
-            ? await GetQrzProfileAsync(request.Callsign)
-            : null;
-
-        var messages = BuildChatMessages(
-            settings.Station.Callsign,
-            request.Callsign,
-            previousQsos,
-            qrzProfile,
-            request.Question,
-            request.ConversationHistory
-        );
+        var messages = await BuildChatMessagesAsync(settings, request);
 
         await foreach (var token in StreamLlmAsync(aiSettings, messages, cancellationToken))
         {
@@ -140,24 +119,214 @@ public class AiService : IAiService
     {
         try
         {
-            var testPrompt = "Reply with 'OK' if you can read this.";
-            var response = await CallLlmAsync(
-                new AiSettings
-                {
-                    Provider = request.Provider,
-                    ApiKey = request.ApiKey,
-                    Model = request.Model
-                },
-                testPrompt
-            );
+            var settings = new AiSettings
+            {
+                Provider = request.Provider,
+                ApiKey = request.ApiKey,
+                Model = request.Model,
+                BaseUrl = request.BaseUrl
+            };
+            EnsureConfigured(settings);
+
+            await CallLlmAsync(settings, "Reply with 'OK' if you can read this.");
 
             return new TestApiKeyResponse(true);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "API key test failed");
+            _logger.LogError(ex, "AI connection test failed");
             return new TestApiKeyResponse(false, ex.Message);
         }
+    }
+
+    public async Task<ListAiModelsResponse> ListModelsAsync(ListAiModelsRequest request, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var settings = new AiSettings
+            {
+                Provider = request.Provider,
+                ApiKey = request.ApiKey,
+                BaseUrl = request.BaseUrl
+            };
+
+            var provider = NormalizeProvider(settings.Provider);
+            if (provider != ProviderOpenAiCompatible && string.IsNullOrWhiteSpace(settings.ApiKey))
+                throw new InvalidOperationException("AI API key not configured");
+
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{GetBaseUrl(settings)}/models");
+            AddAuthHeaders(httpRequest, settings);
+
+            using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
+            await EnsureSuccessAsync(response, cancellationToken);
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
+            var models = JsonSerializer.Deserialize<ModelListResponse>(json)?.Data?
+                .Select(m => m.Id)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id!)
+                .Distinct()
+                .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .ToList() ?? new List<string>();
+
+            return new ListAiModelsResponse(models);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Listing AI models failed");
+            return new ListAiModelsResponse(new List<string>(), ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Turns what a user typed for an OpenAI-compatible endpoint into the API base URL:
+    /// adds http:// when no scheme is given, adds /v1 to a bare host, and trims a
+    /// trailing slash or /chat/completions.
+    /// </summary>
+    public static string NormalizeBaseUrl(string? baseUrl)
+    {
+        var value = baseUrl?.Trim() ?? string.Empty;
+        if (value.Length == 0)
+            throw new InvalidOperationException("AI endpoint URL not configured");
+
+        if (!value.Contains("://", StringComparison.Ordinal))
+            value = "http://" + value;
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException($"AI endpoint URL is not a valid http:// or https:// URL: {baseUrl}");
+        }
+
+        value = value.TrimEnd('/');
+        foreach (var suffix in new[] { "/chat/completions", "/models" })
+        {
+            if (value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                value = value[..^suffix.Length].TrimEnd('/');
+        }
+
+        if (uri.AbsolutePath is "" or "/")
+            value += "/v1";
+
+        return value;
+    }
+
+    private static string NormalizeProvider(string? provider) =>
+        provider?.Trim().ToLowerInvariant() ?? string.Empty;
+
+    private static void EnsureConfigured(AiSettings settings)
+    {
+        switch (NormalizeProvider(settings.Provider))
+        {
+            case ProviderAnthropic:
+            case ProviderOpenAi:
+                if (string.IsNullOrWhiteSpace(settings.ApiKey))
+                    throw new InvalidOperationException("AI API key not configured");
+                break;
+            case ProviderOpenAiCompatible:
+                NormalizeBaseUrl(settings.BaseUrl); // throws if missing or invalid
+                if (string.IsNullOrWhiteSpace(settings.Model))
+                    throw new InvalidOperationException("AI model not configured");
+                break;
+            default:
+                throw new InvalidOperationException($"Unsupported AI provider: {settings.Provider}");
+        }
+    }
+
+    private static string GetBaseUrl(AiSettings settings) => NormalizeProvider(settings.Provider) switch
+    {
+        ProviderAnthropic => AnthropicBaseUrl,
+        ProviderOpenAi => OpenAiBaseUrl,
+        ProviderOpenAiCompatible => NormalizeBaseUrl(settings.BaseUrl),
+        _ => throw new InvalidOperationException($"Unsupported AI provider: {settings.Provider}")
+    };
+
+    private static void AddAuthHeaders(HttpRequestMessage request, AiSettings settings)
+    {
+        if (NormalizeProvider(settings.Provider) == ProviderAnthropic)
+        {
+            request.Headers.Add("x-api-key", settings.ApiKey);
+            request.Headers.Add("anthropic-version", "2023-06-01");
+        }
+        else if (!string.IsNullOrWhiteSpace(settings.ApiKey))
+        {
+            // Local servers usually need no key; send one only when it's set
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+        }
+    }
+
+    /// <summary>
+    /// Like EnsureSuccessStatusCode, but keeps the provider's error message
+    /// (e.g. "model 'llama3' not found") so the user can see what went wrong.
+    /// </summary>
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken = default)
+    {
+        if (response.IsSuccessStatusCode) return;
+
+        string? detail = null;
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            detail = ExtractErrorMessage(body);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Body unreadable; report the status alone
+        }
+
+        var status = $"{(int)response.StatusCode} {response.ReasonPhrase}".Trim();
+        var message = string.IsNullOrWhiteSpace(detail)
+            ? $"AI provider returned {status}"
+            : $"AI provider returned {status}: {detail}";
+        throw new HttpRequestException(message, null, response.StatusCode);
+    }
+
+    private static string? ExtractErrorMessage(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("error", out var error))
+            {
+                // OpenAI and Anthropic: {"error": {"message": "..."}}; Ollama: {"error": "..."}
+                if (error.ValueKind == JsonValueKind.String)
+                    return error.GetString();
+                if (error.ValueKind == JsonValueKind.Object &&
+                    error.TryGetProperty("message", out var message) &&
+                    message.ValueKind == JsonValueKind.String)
+                    return message.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON; fall through to the raw text
+        }
+
+        var text = body.Trim();
+        return text.Length > 300 ? text[..300] + "…" : text;
+    }
+
+    private async Task<List<LlmMessage>> BuildChatMessagesAsync(UserSettings settings, ChatRequest request)
+    {
+        var aiSettings = settings.Ai;
+        var previousQsos = aiSettings.IncludeQsoHistory
+            ? await GetPreviousQsosAsync(request.Callsign)
+            : new List<PreviousQsoSummary>();
+        var qrzProfile = aiSettings.IncludeQrzProfile
+            ? await GetQrzProfileAsync(request.Callsign)
+            : null;
+
+        return BuildChatMessages(
+            settings.Station.Callsign,
+            request.Callsign,
+            previousQsos,
+            qrzProfile,
+            request.Question,
+            request.ConversationHistory
+        );
     }
 
     private async Task<List<PreviousQsoSummary>> GetPreviousQsosAsync(string callsign)
@@ -283,7 +452,7 @@ public class AiService : IAiService
         return sb.ToString();
     }
 
-    private List<object> BuildChatMessages(
+    private List<LlmMessage> BuildChatMessages(
         string myCallsign,
         string theirCallsign,
         List<PreviousQsoSummary> previousQsos,
@@ -291,7 +460,7 @@ public class AiService : IAiService
         string question,
         List<ChatMessage>? conversationHistory)
     {
-        var messages = new List<object>();
+        var messages = new List<LlmMessage>();
 
         // System message with context
         var systemContent = new StringBuilder();
@@ -318,232 +487,206 @@ public class AiService : IAiService
             }
         }
 
-        messages.Add(new { role = "system", content = systemContent.ToString() });
+        messages.Add(new LlmMessage("system", systemContent.ToString()));
 
         // Add conversation history
         if (conversationHistory != null)
         {
             foreach (var msg in conversationHistory)
             {
-                messages.Add(new { role = msg.Role, content = msg.Content });
+                messages.Add(new LlmMessage(msg.Role, msg.Content));
             }
         }
 
         // Add current question
-        messages.Add(new { role = "user", content = question });
+        messages.Add(new LlmMessage("user", question));
 
         return messages;
     }
 
     private async Task<string> CallLlmAsync(AiSettings settings, string prompt)
     {
-        var messages = new List<object>
-        {
-            new { role = "user", content = prompt }
-        };
-
+        var messages = new List<LlmMessage> { new("user", prompt) };
         return await CallLlmWithMessagesAsync(settings, messages);
     }
 
-    private async Task<string> CallLlmWithMessagesAsync(AiSettings settings, List<object> messages)
+    private async Task<string> CallLlmWithMessagesAsync(AiSettings settings, List<LlmMessage> messages)
     {
-        if (settings.Provider.ToLower() == "anthropic")
+        using var httpRequest = BuildLlmRequest(settings, messages, stream: false);
+        using var response = await _httpClient.SendAsync(httpRequest);
+        await EnsureSuccessAsync(response);
+
+        var responseJson = await response.Content.ReadAsStringAsync();
+
+        string? text;
+        if (NormalizeProvider(settings.Provider) == ProviderAnthropic)
         {
-            return await CallAnthropicAsync(settings, messages);
-        }
-        else if (settings.Provider.ToLower() == "openai")
-        {
-            return await CallOpenAiAsync(settings, messages);
+            var responseObj = JsonSerializer.Deserialize<AnthropicResponse>(responseJson);
+            text = responseObj?.Content?.FirstOrDefault(c => c.Type is null or "text")?.Text;
         }
         else
         {
-            throw new InvalidOperationException($"Unsupported AI provider: {settings.Provider}");
+            var responseObj = JsonSerializer.Deserialize<OpenAiResponse>(responseJson);
+            text = responseObj?.Choices?.FirstOrDefault()?.Message?.Content;
         }
+
+        text = text is null ? null : ThinkBlockFilter.Strip(text);
+        return string.IsNullOrWhiteSpace(text) ? "No response from AI" : text;
     }
 
-    private async Task<string> CallAnthropicAsync(AiSettings settings, List<object> messages)
+    /// <summary>
+    /// Builds the HTTP request for one completion. Anthropic takes the system prompt as a
+    /// top-level field; OpenAI-style APIs take it as the first message.
+    /// </summary>
+    private static HttpRequestMessage BuildLlmRequest(AiSettings settings, List<LlmMessage> messages, bool stream)
     {
-        var request = new
+        var provider = NormalizeProvider(settings.Provider);
+        var baseUrl = GetBaseUrl(settings);
+        object body;
+        string path;
+
+        if (provider == ProviderAnthropic)
         {
-            model = settings.Model,
-            max_tokens = 1024,
-            messages = messages
-        };
+            var system = string.Join("\n\n", messages
+                .Where(m => m.Role == "system")
+                .Select(m => m.Content));
 
-        var json = JsonSerializer.Serialize(request);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
-        httpRequest.Headers.Add("x-api-key", settings.ApiKey);
-        httpRequest.Headers.Add("anthropic-version", "2023-06-01");
-        httpRequest.Content = content;
-
-        var response = await _httpClient.SendAsync(httpRequest);
-        response.EnsureSuccessStatusCode();
-
-        var responseJson = await response.Content.ReadAsStringAsync();
-        var responseObj = JsonSerializer.Deserialize<AnthropicResponse>(responseJson);
-
-        return responseObj?.Content?.FirstOrDefault()?.Text ?? "No response from AI";
-    }
-
-    private async Task<string> CallOpenAiAsync(AiSettings settings, List<object> messages)
-    {
-        var request = new
-        {
-            model = settings.Model,
-            messages = messages,
-            max_completion_tokens = 1024
-        };
-
-        var json = JsonSerializer.Serialize(request);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
-        httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
-        httpRequest.Content = content;
-
-        var response = await _httpClient.SendAsync(httpRequest);
-        response.EnsureSuccessStatusCode();
-
-        var responseJson = await response.Content.ReadAsStringAsync();
-        var responseObj = JsonSerializer.Deserialize<OpenAiResponse>(responseJson);
-
-        return responseObj?.Choices?.FirstOrDefault()?.Message?.Content ?? "No response from AI";
-    }
-
-    private IAsyncEnumerable<string> StreamLlmAsync(
-        AiSettings settings, List<object> messages, CancellationToken cancellationToken)
-    {
-        if (settings.Provider.Equals("anthropic", StringComparison.OrdinalIgnoreCase))
-            return StreamAnthropicAsync(settings, messages, cancellationToken);
-        else if (settings.Provider.Equals("openai", StringComparison.OrdinalIgnoreCase))
-            return StreamOpenAiAsync(settings, messages, cancellationToken);
+            body = new AnthropicRequest(
+                settings.Model,
+                MaxTokens,
+                string.IsNullOrEmpty(system) ? null : system,
+                messages.Where(m => m.Role != "system").ToList(),
+                stream ? true : null);
+            path = "/messages";
+        }
         else
-            throw new InvalidOperationException($"Unsupported AI provider: {settings.Provider}");
+        {
+            // OpenAI's current API wants max_completion_tokens; most compatible servers
+            // (Ollama, LM Studio, llama.cpp) only understand max_tokens
+            var request = new Dictionary<string, object>
+            {
+                ["model"] = settings.Model ?? string.Empty,
+                ["messages"] = messages
+            };
+            if (provider == ProviderOpenAi)
+                request["max_completion_tokens"] = MaxTokens;
+            else
+                request["max_tokens"] = CompatibleMaxTokens;
+            if (stream)
+                request["stream"] = true;
+
+            body = request;
+            path = "/chat/completions";
+        }
+
+        var json = JsonSerializer.Serialize(body, RequestJsonOptions);
+        var httpRequest = new HttpRequestMessage(HttpMethod.Post, baseUrl + path)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        AddAuthHeaders(httpRequest, settings);
+        return httpRequest;
     }
 
-    private async IAsyncEnumerable<string> StreamAnthropicAsync(
-        AiSettings settings, List<object> messages,
+    private async IAsyncEnumerable<string> StreamLlmAsync(
+        AiSettings settings, List<LlmMessage> messages,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var requestBody = new
-        {
-            model = settings.Model,
-            max_tokens = 1024,
-            messages = messages,
-            stream = true
-        };
+        var isAnthropic = NormalizeProvider(settings.Provider) == ProviderAnthropic;
 
-        var json = JsonSerializer.Serialize(requestBody);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
-        httpRequest.Headers.Add("x-api-key", settings.ApiKey);
-        httpRequest.Headers.Add("anthropic-version", "2023-06-01");
-        httpRequest.Content = content;
-
+        using var httpRequest = BuildLlmRequest(settings, messages, stream: true);
         using var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, cancellationToken);
 
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream);
+        var filter = new ThinkBlockFilter();
 
         string? line;
         while ((line = await reader.ReadLineAsync(cancellationToken)) != null)
         {
             if (cancellationToken.IsCancellationRequested) yield break;
-            if (line.Length == 0 || !line.StartsWith("data: "))
+            if (!line.StartsWith("data:", StringComparison.Ordinal))
                 continue;
 
-            var data = line.Substring(6);
-            string? token = null;
-            var shouldStop = false;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(data);
-                var type = doc.RootElement.GetProperty("type").GetString();
-
-                if (type == "content_block_delta")
-                {
-                    token = doc.RootElement.GetProperty("delta").GetProperty("text").GetString();
-                }
-                else if (type == "message_stop")
-                {
-                    shouldStop = true;
-                }
-            }
-            catch (JsonException)
-            {
-                // Skip malformed JSON lines
-            }
-
-            if (shouldStop) yield break;
-            if (!string.IsNullOrEmpty(token))
-                yield return token;
-        }
-    }
-
-    private async IAsyncEnumerable<string> StreamOpenAiAsync(
-        AiSettings settings, List<object> messages,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        var requestBody = new
-        {
-            model = settings.Model,
-            messages = messages,
-            max_completion_tokens = 1024,
-            stream = true
-        };
-
-        var json = JsonSerializer.Serialize(requestBody);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
-        httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
-        httpRequest.Content = content;
-
-        using var response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream);
-
-        string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)) != null)
-        {
-            if (cancellationToken.IsCancellationRequested) yield break;
-            if (line.Length == 0 || !line.StartsWith("data: "))
-                continue;
-
-            var data = line.Substring(6);
+            var data = line[5..].TrimStart();
             if (data == "[DONE]")
-                yield break;
+                break;
 
-            string? token = null;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(data);
-                var choices = doc.RootElement.GetProperty("choices");
-                if (choices.GetArrayLength() > 0)
-                {
-                    var delta = choices[0].GetProperty("delta");
-                    if (delta.TryGetProperty("content", out var contentProp))
-                    {
-                        token = contentProp.GetString();
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                // Skip malformed JSON lines
-            }
+            var (token, stop) = isAnthropic ? ParseAnthropicEvent(data) : ParseOpenAiChunk(data);
 
             if (!string.IsNullOrEmpty(token))
-                yield return token;
+            {
+                var visible = filter.Push(token);
+                if (visible.Length > 0)
+                    yield return visible;
+            }
+
+            if (stop) break;
         }
+
+        var rest = filter.Flush();
+        if (rest.Length > 0)
+            yield return rest;
+    }
+
+    private static (string? Token, bool Stop) ParseAnthropicEvent(string data)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var type = doc.RootElement.GetProperty("type").GetString();
+
+            if (type == "content_block_delta" &&
+                doc.RootElement.GetProperty("delta").TryGetProperty("text", out var text))
+                return (text.GetString(), false);
+            if (type == "message_stop")
+                return (null, true);
+            if (type == "error")
+            {
+                var message = doc.RootElement.TryGetProperty("error", out var error) &&
+                              error.TryGetProperty("message", out var msg)
+                    ? msg.GetString()
+                    : "unknown error";
+                throw new HttpRequestException($"AI provider stream error: {message}");
+            }
+        }
+        catch (JsonException)
+        {
+            // Skip malformed JSON lines
+        }
+        catch (KeyNotFoundException)
+        {
+            // Skip events without the expected shape
+        }
+
+        return (null, false);
+    }
+
+    private static (string? Token, bool Stop) ParseOpenAiChunk(string data)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("error", out _))
+                throw new HttpRequestException($"AI provider stream error: {ExtractErrorMessage(data)}");
+
+            if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 &&
+                choices[0].TryGetProperty("delta", out var delta) &&
+                delta.TryGetProperty("content", out var content) &&
+                content.ValueKind == JsonValueKind.String)
+            {
+                return (content.GetString(), false);
+            }
+        }
+        catch (JsonException)
+        {
+            // Skip malformed JSON lines
+        }
+
+        return (null, false);
     }
 
     private List<string> ParseTalkPoints(string response)
@@ -575,7 +718,18 @@ public class AiService : IAiService
         return talkPoints;
     }
 
-    // Response models for deserialization
+    // Request and response models
+    private sealed record LlmMessage(
+        [property: JsonPropertyName("role")] string Role,
+        [property: JsonPropertyName("content")] string Content);
+
+    private sealed record AnthropicRequest(
+        [property: JsonPropertyName("model")] string? Model,
+        [property: JsonPropertyName("max_tokens")] int MaxTokens,
+        [property: JsonPropertyName("system")] string? System,
+        [property: JsonPropertyName("messages")] List<LlmMessage> Messages,
+        [property: JsonPropertyName("stream")] bool? Stream);
+
     private class AnthropicResponse
     {
         [JsonPropertyName("content")]
@@ -584,6 +738,9 @@ public class AiService : IAiService
 
     private class AnthropicContent
     {
+        [JsonPropertyName("type")]
+        public string? Type { get; set; }
+
         [JsonPropertyName("text")]
         public string? Text { get; set; }
     }
@@ -604,5 +761,17 @@ public class AiService : IAiService
     {
         [JsonPropertyName("content")]
         public string? Content { get; set; }
+    }
+
+    private class ModelListResponse
+    {
+        [JsonPropertyName("data")]
+        public List<ModelEntry>? Data { get; set; }
+    }
+
+    private class ModelEntry
+    {
+        [JsonPropertyName("id")]
+        public string? Id { get; set; }
     }
 }

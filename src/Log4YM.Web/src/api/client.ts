@@ -562,6 +562,13 @@ class ApiClient {
     }
   }
 
+  async listAiModels(request: ListAiModelsRequest): Promise<ListAiModelsResponse> {
+    return this.fetch<ListAiModelsResponse>('/ai/models', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
   async testApiKey(request: TestApiKeyRequest): Promise<TestApiKeyResponse> {
     return this.fetch<TestApiKeyResponse>('/ai/test-key', {
       method: 'POST',
@@ -816,9 +823,21 @@ export interface ChatMessage {
 }
 
 export interface TestApiKeyRequest {
-  provider: string; // "anthropic" or "openai"
+  provider: string; // "anthropic", "openai" or "openai-compatible"
   apiKey: string;
   model: string;
+  baseUrl?: string; // Required for "openai-compatible"
+}
+
+export interface ListAiModelsRequest {
+  provider: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export interface ListAiModelsResponse {
+  models: string[];
+  errorMessage?: string;
 }
 
 export interface TestApiKeyResponse {

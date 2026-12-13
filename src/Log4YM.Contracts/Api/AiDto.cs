@@ -71,9 +71,27 @@ public record ChatMessage(
 /// Request to test an API key
 /// </summary>
 public record TestApiKeyRequest(
-    string Provider,  // "anthropic" or "openai"
+    string Provider,  // "anthropic", "openai" or "openai-compatible"
     string ApiKey,
-    string Model
+    string Model,
+    string? BaseUrl = null  // Required for "openai-compatible"
+);
+
+/// <summary>
+/// Request to list the models a provider offers
+/// </summary>
+public record ListAiModelsRequest(
+    string Provider,
+    string? ApiKey = null,
+    string? BaseUrl = null
+);
+
+/// <summary>
+/// Models a provider offers, by id
+/// </summary>
+public record ListAiModelsResponse(
+    List<string> Models,
+    string? ErrorMessage = null
 );
 
 /// <summary>
