@@ -7,6 +7,10 @@ import { GlassPanel } from '../components/GlassPanel';
 import { gridToLatLon, calculateDistance, getAnimationDuration } from '../utils/maidenhead';
 import { RotatorControls } from './RotatorPlugin';
 import type { CallsignLookedUpEvent } from '../api/signalr';
+import { createRenderScheduler, onTextureLoaded, type RenderScheduler } from '../utils/renderScheduler';
+
+/** Pointer input over the globe that needs frames: drags, zoom, hover labels. */
+const INPUT_EVENTS = ['pointerdown', 'pointermove', 'wheel', 'touchstart', 'touchmove'] as const;
 // Globe is dynamically imported to catch WebGL errors at load time
 
 // Default station location (can be overridden by store)
@@ -75,6 +79,9 @@ interface GlobeInstance {
   (element: HTMLElement): GlobeInstance;
   /** Stops rendering and frees the WebGL renderer and its canvas */
   _destructor(): void;
+  /** Stop / restart globe.gl's per-frame render loop */
+  pauseAnimation(): GlobeInstance;
+  resumeAnimation(): GlobeInstance;
   globeImageUrl(url: string): GlobeInstance;
   globeTileEngineUrl(fn: (x: number, y: number, l: number) => string): GlobeInstance;
   bumpImageUrl(url: string): GlobeInstance;
@@ -112,7 +119,6 @@ interface GlobeInstance {
 export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolean; hideCompass?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const globeRef = useRef<GlobeInstance | null>(null);
-  const animationRef = useRef<number | null>(null);
   const cameraAnimationRef = useRef<number | null>(null);
   const lastTargetCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
@@ -123,6 +129,10 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
   const [currentAzimuth, setCurrentAzimuth] = useState(0);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [containerHeight, setContainerHeight] = useState(0);
+  // Set once globe.gl is up, so effects that draw on it run after init
+  const [globeReady, setGlobeReady] = useState(false);
+  // Pauses globe.gl's render loop while nothing changes; see utils/renderScheduler
+  const schedulerRef = useRef<RenderScheduler | null>(null);
 
   // Get current radio state if connected
   const selectedRadioState = selectedRadioId ? radioStates.get(selectedRadioId) : null;
@@ -218,10 +228,6 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
     const numSegments = 50;
     const maxDistance = 18000;
 
-    // Subtle pulse effect for rotator beam
-    const pulseTime = Date.now() / 3000;
-    const pulseFactor = 0.6 + Math.sin(pulseTime * Math.PI * 2) * 0.1;
-
     // Render rotator beam only when connected
     if (isConnected) {
       // Create left and right edge paths (amber accent)
@@ -242,7 +248,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
 
         pathsData.push({
           path: pathPoints,
-          color: `rgba(255, 180, 50, ${pulseFactor})`, // Amber accent for edges
+          color: 'rgba(255, 180, 50, 0.6)', // Amber accent for edges (static: a pulse would need every frame drawn)
           stroke: 3
         });
       }
@@ -291,11 +297,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       .ringsData([]);
   }, [stationLat, stationLon, getDestinationPoint]);
 
-  // Animation loop - use ref to avoid dependency on currentAzimuth
-  const currentAzimuthRef = useRef(currentAzimuth);
-  currentAzimuthRef.current = currentAzimuth;
-
-  // Track rotator enabled status in ref for animation loop
+  // Track rotator enabled status in ref for the click handler (avoids a stale closure)
   const rotatorEnabledRef = useRef(rotatorEnabled);
   rotatorEnabledRef.current = rotatorEnabled;
 
@@ -309,11 +311,6 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
   const lastCommandTimeRef = useRef<number>(0);
   const commandedAzimuthRef = useRef<number | null>(null);
   const displayedAzimuthRef = useRef<number>(0);
-
-  const animateBeam = useCallback(() => {
-    renderBeam(currentAzimuthRef.current, rotatorEnabledRef.current);
-    animationRef.current = requestAnimationFrame(animateBeam);
-  }, [renderBeam]);
 
   // Initialize globe - only runs once on mount
   useEffect(() => {
@@ -344,6 +341,9 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
     let isCancelled = false;
     // The globe this run created, torn down on cleanup so its WebGL context is freed
     let createdGlobe: GlobeInstance | null = null;
+    let createdScheduler: RenderScheduler | null = null;
+    let removeInputListeners: (() => void) | null = null;
+    let removeTextureListener: (() => void) | null = null;
 
     // Dynamically import globe.gl to catch WebGL errors at load time
     const initGlobe = async () => {
@@ -369,8 +369,9 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       }
 
       let Globe;
+      let three: typeof import('three');
       try {
-        await import('three');
+        three = await import('three');
         const module = await import('globe.gl');
         Globe = module.default;
       } catch (e) {
@@ -461,6 +462,26 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       globeRef.current = globe;
       createdGlobe = globe;
 
+      // Render on demand: globe.gl redraws every frame even when nothing moves.
+      // Keep it running only while something is changing.
+      const scheduler = createRenderScheduler(globe);
+      schedulerRef.current = scheduler;
+      scheduler.wake(3000); // first textures and layout
+      createdScheduler = scheduler;
+
+      // Orbit controls keep easing for a moment after a drag, and hover labels need frames
+      const wakeForInput = () => scheduler.wake(1500);
+      for (const type of INPUT_EVENTS) {
+        containerRef.current.addEventListener(type, wakeForInput, { passive: true });
+      }
+      const inputElement = containerRef.current;
+      removeInputListeners = () => {
+        for (const type of INPUT_EVENTS) inputElement.removeEventListener(type, wakeForInput);
+      };
+
+      // Earth imagery and map tiles arrive over the network: draw each as it lands
+      removeTextureListener = onTextureLoaded(three, () => scheduler.wake(300));
+
       // Handle resize
       let lastWidth = 0;
       let lastHeight = 0;
@@ -484,6 +505,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
           lastWidth = width;
           lastHeight = height;
           globeRef.current.width(width).height(height);
+          schedulerRef.current?.wake(500);
           setTimeout(() => { isResizing = false; }, 100);
         }
       };
@@ -500,7 +522,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       resizeObserver.observe(containerRef.current);
       window.addEventListener('resize', debouncedResize);
       setTimeout(handleResize, 100);
-      animationRef.current = requestAnimationFrame(animateBeam);
+      setGlobeReady(true);
 
       } catch (e) {
         if (!isCancelled) {
@@ -524,9 +546,11 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       if (resizeTimeout) {
         clearTimeout(resizeTimeout);
       }
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
+      setGlobeReady(false);
+      removeInputListeners?.();
+      removeTextureListener?.();
+      createdScheduler?.dispose();
+      if (schedulerRef.current === createdScheduler) schedulerRef.current = null;
       // Without this every remount or station change leaks a WebGL context,
       // and browsers stop creating new ones after about 16
       if (createdGlobe) {
@@ -538,7 +562,6 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
         if (globeRef.current === createdGlobe) globeRef.current = null;
       }
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stationLat, stationLon, stationGrid]);
 
   // Update beam when rotator position changes
@@ -575,6 +598,21 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
     }
   }, [focusedCallsignInfo]);
 
+  // Draw the beam and target path when their inputs change (it used to be rebuilt every
+  // frame). Declared after the effect above, which it depends on: effects run in order.
+  useEffect(() => {
+    if (!globeReady) return;
+    renderBeam(currentAzimuth, rotatorEnabled);
+    schedulerRef.current?.wake(300);
+  }, [
+    globeReady,
+    currentAzimuth,
+    rotatorEnabled,
+    focusedCallsignInfo?.latitude,
+    focusedCallsignInfo?.longitude,
+    renderBeam,
+  ]);
+
   // Update globe markers when focused callsign changes
   useEffect(() => {
     if (!globeRef.current) return;
@@ -600,7 +638,8 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
     }
 
     globeRef.current.pointsData(markerData);
-  }, [focusedCallsignInfo, stationLat, stationLon, stationGrid]);
+    schedulerRef.current?.wake(1300); // points fade in over 1s
+  }, [globeReady, focusedCallsignInfo, stationLat, stationLon, stationGrid]);
 
   // Fly to target when focused callsign changes
   useEffect(() => {
@@ -632,6 +671,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
 
     const startTime = performance.now();
     const durationMs = duration * 1000;
+    schedulerRef.current?.wake(durationMs + 300);
 
     const easeInOutCubic = (t: number): number => {
       return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
