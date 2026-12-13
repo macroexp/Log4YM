@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useCallback, useState, useMemo } from 'react'
 import { Map as MapIcon, MapPin, Target, Maximize2, ZoomIn, ZoomOut, Layers, Satellite, Radio, Sun } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, useMapEvents, Circle, Polyline, CircleMarker, Tooltip } from 'react-leaflet';
 import L from 'leaflet';
+import { centerInVisibleArea, cockpitLayout, COCKPIT_MIN_GLOBE } from '../utils/mapCockpit';
 import { useAppStore, Spot } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useSignalR } from '../hooks/useSignalR';
@@ -397,8 +398,15 @@ function isValidCoord(v: number | null | undefined): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
-export function MapCore({ children }: { children?: React.ReactNode }) {
+/**
+ * @param leftInset px of the map, from its left edge, covered by something drawn over
+ *   it (the 2D Map panel's cockpit). Centering and the left-hand overlays avoid it.
+ */
+export function MapCore({ children, leftInset = 0 }: { children?: React.ReactNode; leftInset?: number }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  // Read by the centering effects without re-running them when the panel resizes
+  const leftInsetRef = useRef(leftInset);
+  leftInsetRef.current = leftInset;
   const mapRef = useRef<L.Map | null>(null);
   const lastTargetCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
   const { stationGrid, rotatorPosition, focusedCallsignInfo, potaSpots, dxClusterMapEnabled, hoveredSpotId, callsignMapImages, setCallsignMapImages } = useAppStore();
@@ -516,8 +524,10 @@ export function MapCore({ children }: { children?: React.ReactNode }) {
 
   // Update map center when station coordinates change
   useEffect(() => {
-    if (mapRef.current) {
-      mapRef.current.setView([stationLat, stationLon], mapRef.current.getZoom());
+    const map = mapRef.current;
+    if (map) {
+      const zoom = map.getZoom();
+      map.setView(centerInVisibleArea(map, [stationLat, stationLon], zoom, leftInsetRef.current), zoom);
     }
   }, [stationLat, stationLon]);
 
@@ -548,12 +558,28 @@ export function MapCore({ children }: { children?: React.ReactNode }) {
     // Update last coordinates ref
     lastTargetCoordsRef.current = { lat: targetLat, lon: targetLon };
 
-    // Fly to target with calculated duration
-    mapRef.current.flyTo([targetLat, targetLon], 5, {
+    // Fly to target with calculated duration, centred in the part of the map not under the cockpit
+    const map = mapRef.current;
+    map.flyTo(centerInVisibleArea(map, [targetLat, targetLon], 5, leftInsetRef.current), 5, {
       duration: duration,
       easeLinearity: 0.1, // Smooth curved motion
     });
   }, [focusedCallsignInfo?.latitude, focusedCallsignInfo?.longitude, stationLat, stationLon]);
+
+  // The map opens centred on the station before the panel knows what covers its left
+  // side. Recentre once, the first time that is measured; later resizes leave the view alone.
+  const insetAppliedRef = useRef(false);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || insetAppliedRef.current || leftInset <= 0) return;
+    insetAppliedRef.current = true;
+    const target = isValidCoord(focusedCallsignInfo?.latitude) && isValidCoord(focusedCallsignInfo?.longitude)
+      ? [focusedCallsignInfo!.latitude!, focusedCallsignInfo!.longitude!] as [number, number]
+      : [stationLat, stationLon] as [number, number];
+    const zoom = map.getZoom();
+    map.setView(centerInVisibleArea(map, target, zoom, leftInset), zoom, { animate: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leftInset]);
 
   // Invalidate map size when container is resized (e.g., FlexLayout panel drag)
   useEffect(() => {
@@ -1496,7 +1522,7 @@ export function MapCore({ children }: { children?: React.ReactNode }) {
 
         {/* Station info overlay */}
         {stationGrid && (
-          <div className="absolute bottom-12 left-4 glass-panel px-3 py-2 z-[1000]">
+          <div className="absolute bottom-12 glass-panel px-3 py-2 z-[1000]" style={{ left: leftInset + 16 }}>
             <div className="flex items-center gap-2 text-accent-primary">
               <MapPin className="w-4 h-4" />
               <span className="font-mono text-sm">{stationGrid}</span>
@@ -1506,7 +1532,7 @@ export function MapCore({ children }: { children?: React.ReactNode }) {
 
         {/* Target info overlay */}
         {focusedCallsignInfo && (
-          <div className="absolute top-4 left-4 glass-panel px-3 py-2 z-[1000]">
+          <div className="absolute top-4 glass-panel px-3 py-2 z-[1000]" style={{ left: leftInset + 16 }}>
             <div className="flex items-center gap-2">
               <Target className="w-4 h-4 text-accent-primary" />
               <div>
@@ -1670,15 +1696,17 @@ export function MapPlugin() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const { stationGrid, rotatorPosition, selectedRadioId, radioStates } = useAppStore();
   const [containerHeight, setContainerHeight] = useState(0);
+  const [containerWidth, setContainerWidth] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Track container height to hide top/bottom content if no space
+  // Track container size: the globe scales with it, the sidebar text hides when short
   useEffect(() => {
     const el = document.getElementById('map-plugin-container');
     if (!el) return;
 
     const observer = new ResizeObserver((entries) => {
       setContainerHeight(entries[0].contentRect.height);
+      setContainerWidth(entries[0].contentRect.width);
     });
 
     observer.observe(el);
@@ -1688,6 +1716,11 @@ export function MapPlugin() {
   // Determine visibility based on container height
   const showTopContent = containerHeight >= 740;
   const showBottomContent = containerHeight >= 800;
+  const cockpit = cockpitLayout(containerWidth, containerHeight);
+  const [globeMounted, setGlobeMounted] = useState(false);
+  useEffect(() => {
+    if (cockpit.showGlobe) setGlobeMounted(true);
+  }, [cockpit.showGlobe]);
 
   // Get active radio state if available
   const radioState = selectedRadioId ? radioStates.get(selectedRadioId) : null;
@@ -1728,7 +1761,7 @@ export function MapPlugin() {
         
         {/* Background Map - Full Screen */}
         <div className="absolute inset-0 z-0">
-          <MapCore />
+          <MapCore leftInset={cockpit.coveredWidth} />
         </div>
         
         {/* Z-10: Unified Cockpit Background Shapes (casts the single master shadow) */}
@@ -1738,22 +1771,40 @@ export function MapPlugin() {
           <div className="absolute top-0 bottom-0 left-0 w-[200px] bg-[#0a0e14] border-r-[2px] border-[#334155] pointer-events-auto" />
           
           {/* Bulge Base (clipped to only show exactly to the right of the sidebar border) */}
-          <div className="absolute top-1/2 -translate-y-1/2 left-[198px] w-[502px] h-[700px] overflow-hidden pointer-events-none">
-             {/* The circle perfectly aligns with x=0, so its arc perfectly intersects the x=198 straight line */}
-             <div className="absolute top-1/2 -translate-y-1/2 left-[-298px] w-[700px] h-[700px] rounded-full bg-[#0a0e14] border-[2px] border-[#334155] pointer-events-auto" />
-          </div>
+          {cockpit.showGlobe && (
+            <div
+              className="absolute top-1/2 -translate-y-1/2 overflow-hidden pointer-events-none"
+              style={{ left: cockpit.bulgeLeft, width: cockpit.bulgeWidth, height: cockpit.globeSize }}
+            >
+              {/* The circle lines up with the globe, so its arc meets the sidebar's straight border */}
+              <div
+                className="absolute top-1/2 -translate-y-1/2 rounded-full bg-[#0a0e14] border-[2px] border-[#334155] pointer-events-auto"
+                style={{ left: cockpit.circleLeft, width: cockpit.globeSize, height: cockpit.globeSize }}
+              />
+            </div>
+          )}
 
         </div>
 
         {/* Z-20: Interactive Content Layer */}
         <div className="absolute inset-0 z-20 pointer-events-none">
           
-          {/* Globe Component (Touching Left, 700x700, moved left by 100px) */}
-          {/* Since it sits at z-20, it perfectly covers the straight x=198 background border behind it, 
+          {/* Globe Component: sized to the panel (at most 700px), a seventh of it off the left edge */}
+          {/* Since it sits at z-20, it covers the sidebar's straight border behind it,
               preventing the straight line from drawing "through" the globe */}
-          <div className="absolute top-1/2 -translate-y-1/2 left-[-100px] w-[700px] h-[700px] pointer-events-auto rounded-full overflow-hidden bg-[#020304]">
-            <GlobeCore hideOverlays={true} hideCompass={true} />
-          </div>
+          {/* Once shown it stays mounted, hidden at the minimum size when the panel is small,
+              so crossing the size limit doesn't rebuild the WebGL globe */}
+          {globeMounted && (
+            <div
+              className="absolute top-1/2 -translate-y-1/2 pointer-events-auto rounded-full overflow-hidden bg-[#020304]"
+              style={cockpit.showGlobe
+                ? { left: cockpit.globeLeft, width: cockpit.globeSize, height: cockpit.globeSize }
+                : { left: 0, width: COCKPIT_MIN_GLOBE, height: COCKPIT_MIN_GLOBE, visibility: 'hidden', pointerEvents: 'none' }}
+              aria-hidden={!cockpit.showGlobe}
+            >
+              <GlobeCore hideOverlays={true} hideCompass={true} />
+            </div>
+          )}
 
           {/* Sidebar Content (Rendered after Globe to stay on top if screen is very short) */}
           <div className="absolute top-0 bottom-0 left-0 w-[200px] flex flex-col justify-between py-8">
@@ -1801,9 +1852,17 @@ export function MapPlugin() {
         {/* Z-30: Globe Border Overlay */}
         {/* Because the Globe at z-20 covered the background circle's right border, 
             we redraw just the protruding arc border over the globe here. */}
-        <div className="absolute top-1/2 -translate-y-1/2 left-[198px] w-[502px] h-[700px] overflow-hidden z-30 pointer-events-none">
-           <div className="absolute top-1/2 -translate-y-1/2 left-[-298px] w-[700px] h-[700px] rounded-full border-[2px] border-[#334155]" />
-        </div>
+        {cockpit.showGlobe && (
+          <div
+            className="absolute top-1/2 -translate-y-1/2 overflow-hidden z-30 pointer-events-none"
+            style={{ left: cockpit.bulgeLeft, width: cockpit.bulgeWidth, height: cockpit.globeSize }}
+          >
+            <div
+              className="absolute top-1/2 -translate-y-1/2 rounded-full border-[2px] border-[#334155]"
+              style={{ left: cockpit.circleLeft, width: cockpit.globeSize, height: cockpit.globeSize }}
+            />
+          </div>
+        )}
 
       </div>
     </GlassPanel>
