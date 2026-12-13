@@ -73,6 +73,8 @@ interface GlobeMarkerData {
 
 interface GlobeInstance {
   (element: HTMLElement): GlobeInstance;
+  /** Stops rendering and frees the WebGL renderer and its canvas */
+  _destructor(): void;
   globeImageUrl(url: string): GlobeInstance;
   globeTileEngineUrl(fn: (x: number, y: number, l: number) => string): GlobeInstance;
   bumpImageUrl(url: string): GlobeInstance;
@@ -340,6 +342,8 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
     let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
     let debouncedResizeFn: (() => void) | null = null;
     let isCancelled = false;
+    // The globe this run created, torn down on cleanup so its WebGL context is freed
+    let createdGlobe: GlobeInstance | null = null;
 
     // Dynamically import globe.gl to catch WebGL errors at load time
     const initGlobe = async () => {
@@ -455,6 +459,7 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       material.opacity = 0.95;
 
       globeRef.current = globe;
+      createdGlobe = globe;
 
       // Handle resize
       let lastWidth = 0;
@@ -521,6 +526,16 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
       }
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current);
+      }
+      // Without this every remount or station change leaks a WebGL context,
+      // and browsers stop creating new ones after about 16
+      if (createdGlobe) {
+        try {
+          createdGlobe._destructor();
+        } catch {
+          // already torn down
+        }
+        if (globeRef.current === createdGlobe) globeRef.current = null;
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
