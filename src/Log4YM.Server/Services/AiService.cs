@@ -14,6 +14,7 @@ public class AiService : IAiService
     private readonly ISettingsRepository _settingsRepository;
     private readonly IQsoService _qsoService;
     private readonly IQrzService _qrzService;
+    private readonly ICallsignLookupService? _callsignLookup;
     private readonly HttpClient _httpClient;
     private readonly ILogger<AiService> _logger;
 
@@ -22,8 +23,10 @@ public class AiService : IAiService
         IQsoService qsoService,
         IQrzService qrzService,
         IHttpClientFactory httpClientFactory,
-        ILogger<AiService> logger)
+        ILogger<AiService> logger,
+        ICallsignLookupService? callsignLookup = null)
     {
+        _callsignLookup = callsignLookup;
         _settingsRepository = settingsRepository;
         _qsoService = qsoService;
         _qrzService = qrzService;
@@ -192,7 +195,10 @@ public class AiService : IAiService
     {
         try
         {
-            var profile = await _qrzService.LookupCallsignAsync(callsign);
+            // Shared lookup: usually already cached from the Log Entry panel's focus
+            var profile = _callsignLookup != null
+                ? await _callsignLookup.LookupAsync(callsign)
+                : await _qrzService.LookupCallsignAsync(callsign);
             if (profile == null) return null;
 
             // Fetch biography in parallel with building the basic profile

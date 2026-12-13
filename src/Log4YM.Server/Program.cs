@@ -128,6 +128,9 @@ builder.Services.AddScoped<IQsoService, QsoService>();
 builder.Services.AddScoped<IAwardsService, AwardsService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<IQrzService, QrzService>();
+// Shared callsign lookups (one QRZ request per QSO) and the completion step every new QSO goes through
+builder.Services.AddSingleton<ICallsignLookupService, CallsignLookupService>();
+builder.Services.AddScoped<IQsoCompletionService, QsoCompletionService>();
 builder.Services.AddSingleton<ITqslRunner, TqslRunner>();
 builder.Services.AddScoped<ILotwService, LotwService>();
 builder.Services.AddScoped<IAdifService, AdifService>();

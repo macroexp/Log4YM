@@ -453,3 +453,36 @@ describe('LogEntryPlugin — WSJT-X with Follow Radio on', () => {
     expect(screen.getByDisplayValue('40m')).toBeInTheDocument();
   });
 });
+
+describe('LogEntryPlugin — what a save sends', () => {
+  beforeEach(() => {
+    createQso.mockReset();
+    createQso.mockResolvedValue({});
+    focusCallsign.mockReset();
+    focusCallsign.mockResolvedValue(undefined);
+    useSettingsStore.getState().resetSettings();
+    useSettingsStore.getState().updateRadioSettings({ followRadio: false });
+    useAppStore.setState({
+      pendingWsjtxQso: null, wsjtxQsoInProgress: null, lastLoggedQso: null,
+      selectedSpot: null, focusedCallsignInfo: null, radioStates: new Map(), selectedRadioId: null,
+    });
+  });
+
+  it('sends the form, and leaves QRZ-only details for the server to complete', async () => {
+    renderPlugin();
+    fireEvent.change(screen.getByPlaceholderText('Callsign'), { target: { value: 'K1ABC' } });
+    act(() => useAppStore.setState({
+      focusedCallsignInfo: { callsign: 'K1ABC', name: 'Robert Smith', grid: 'FN42li', country: 'United States', latitude: 42.36, longitude: -71.06 },
+    }));
+    // The QRZ name is shown in the form (and so is sent); grid and country are not in the form
+    await waitFor(() => expect(screen.getByDisplayValue('Robert Smith')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Log QSO/ }));
+
+    await waitFor(() => expect(createQso).toHaveBeenCalledTimes(1));
+    const sent = createQso.mock.calls[0][0];
+    expect(sent).toMatchObject({ callsign: 'K1ABC', name: 'Robert Smith' });
+    expect(sent.grid).toBeUndefined();
+    expect(sent.country).toBeUndefined();
+  });
+});

@@ -18,7 +18,6 @@ namespace Log4YM.Server.Tests.Tests.Services.Udp.Wsjtx;
 public class WsjtxQsoHandlerTests
 {
     private readonly Mock<IQsoService> _qsoService = new();
-    private readonly Mock<IQrzService> _qrz = new();
     private readonly Mock<ILogHubClient> _allClients = new();
     private readonly WsjtxQsoHandler _handler;
     private Qso? _savedQso;
@@ -45,13 +44,8 @@ public class WsjtxQsoHandlerTests
             .Callback<Qso>(q => _savedQso = q)
             .ReturnsAsync((Qso q) => Response("new-id", q.Callsign));
 
-        _qrz.Setup(q => q.LookupCallsignAsync(It.IsAny<string>())).ReturnsAsync((QrzCallsignInfo?)null);
-
-        _handler = new WsjtxQsoHandler(adifService, _qsoService.Object, _qrz.Object, hub.Object,
-            NullLogger<WsjtxQsoHandler>.Instance)
-        {
-            QrzTimeout = TimeSpan.FromMilliseconds(300),
-        };
+        _handler = new WsjtxQsoHandler(adifService, _qsoService.Object, hub.Object,
+            NullLogger<WsjtxQsoHandler>.Instance);
     }
 
     private static QsoResponse Response(string id, string call) =>
@@ -120,138 +114,6 @@ public class WsjtxQsoHandlerTests
         await _handler.HandleLoggedAdifAsync("Shack WSJT-X", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
 
         _allClients.Verify(c => c.OnWsjtxQsoPrefill(It.IsAny<WsjtxQsoPrefillEvent>()), Times.Never);
-    }
-
-    #endregion
-
-    #region QRZ details on auto-logged QSOs
-
-    private static QrzCallsignInfo Qrz(string? first = "Robert", string? last = "Smith", string? grid = "FN42li",
-        double? lat = 42.36, double? lon = -71.06) => new(
-        Callsign: "K1ABC", Name: last, FirstName: first, Address: null, City: "Boston", State: "MA",
-        Country: "United States", Grid: grid, Latitude: lat, Longitude: lon, Dxcc: 291, CqZone: 5, ItuZone: 8,
-        Email: null, QslManager: null, ImageUrl: null, LicenseExpiration: null);
-
-    [Fact]
-    public async Task AutoLog_FillsNameAndDetailsFromQrz()
-    {
-        _qrz.Setup(q => q.LookupCallsignAsync("K1ABC")).ReturnsAsync(Qrz());
-
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
-
-        _savedQso!.Name.Should().Be("Robert Smith");
-        _savedQso.Station!.Name.Should().Be("Robert Smith");
-        _savedQso.Station.Qth.Should().Be("Boston");
-        _savedQso.Station.State.Should().Be("MA");
-        _savedQso.Station.CqZone.Should().Be(5);
-        _savedQso.Station.ItuZone.Should().Be(8);
-        // QRZ coordinates fall inside the grid worked (FN42), so the precise ones are kept
-        _savedQso.Station.Latitude.Should().Be(42.36);
-        _savedQso.Station.Longitude.Should().Be(-71.06);
-    }
-
-    [Fact]
-    public async Task AutoLog_KeepsWhatWsjtxSent()
-    {
-        _qrz.Setup(q => q.LookupCallsignAsync("K1ABC")).ReturnsAsync(Qrz(grid: "FN31pr"));
-        var adif = WsjtxPacketBuilder.WsjtxAdif().Replace("<EOR>", "<name:3>Bob <EOR>");
-
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", adif, WsjtxLogMode.AutoLog);
-
-        _savedQso!.Name.Should().Be("Bob");
-        _savedQso.Grid.Should().Be("FN42"); // WSJT-X's grid, not QRZ's FN31pr
-        _savedQso.Station!.Grid.Should().Be("FN42");
-    }
-
-    [Fact]
-    public async Task AutoLog_QrzAddressOutsideGridWorked_UsesGridForLocation()
-    {
-        // Portable: QRZ has a home address in Boston, WSJT-X logged FN54
-        _qrz.Setup(q => q.LookupCallsignAsync("K1ABC")).ReturnsAsync(Qrz());
-
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(grid: "FN54"), WsjtxLogMode.AutoLog);
-
-        _savedQso!.Station!.Latitude.Should().BeApproximately(44.5, 1e-9);
-        _savedQso.Station.Longitude.Should().BeApproximately(-69.0, 1e-9);
-    }
-
-    [Fact]
-    public async Task AutoLog_NoGridFromWsjtx_UsesQrzGrid()
-    {
-        _qrz.Setup(q => q.LookupCallsignAsync("K1ABC")).ReturnsAsync(Qrz());
-        var adif = WsjtxPacketBuilder.WsjtxAdif().Replace("<gridsquare:4>FN42 ", "");
-
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", adif, WsjtxLogMode.AutoLog);
-
-        _savedQso!.Grid.Should().Be("FN42li");
-    }
-
-    [Fact]
-    public async Task AutoLog_NoQrzRecord_SavesAnyway()
-    {
-        var result = await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
-
-        result.Outcome.Should().Be(WsjtxLogOutcome.Logged);
-        _savedQso!.Name.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task AutoLog_QrzFails_SavesAnyway()
-    {
-        _qrz.Setup(q => q.LookupCallsignAsync(It.IsAny<string>())).ThrowsAsync(new HttpRequestException("offline"));
-
-        var result = await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
-
-        result.Outcome.Should().Be(WsjtxLogOutcome.Logged);
-    }
-
-    [Fact]
-    public async Task AutoLog_QrzTooSlow_SavesWithoutWaiting()
-    {
-        _qrz.Setup(q => q.LookupCallsignAsync(It.IsAny<string>()))
-            .Returns(async () => { await Task.Delay(5000); return Qrz(); });
-        var started = DateTime.UtcNow;
-
-        var result = await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
-
-        result.Outcome.Should().Be(WsjtxLogOutcome.Logged);
-        (DateTime.UtcNow - started).Should().BeLessThan(TimeSpan.FromSeconds(3));
-        _savedQso!.Name.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task AutoLog_Duplicate_DoesNotLookUpQrz()
-    {
-        _qsoService
-            .Setup(s => s.FindDuplicateAsync(It.IsAny<Qso>(), It.IsAny<TimeSpan>()))
-            .ReturnsAsync(Response("existing-id", "K1ABC"));
-
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.AutoLog);
-
-        _qrz.Verify(q => q.LookupCallsignAsync(It.IsAny<string>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task Prefill_DoesNotLookUpQrz()
-    {
-        // The Log Entry panel adds the QRZ details itself when the operator saves
-        await _handler.HandleLoggedAdifAsync("Shack", "WSJT-X", WsjtxPacketBuilder.WsjtxAdif(), WsjtxLogMode.Prefill);
-
-        _qrz.Verify(q => q.LookupCallsignAsync(It.IsAny<string>()), Times.Never);
-    }
-
-    [Theory]
-    [InlineData("Robert", "Smith", "Robert Smith")]
-    [InlineData(null, "Smith", "Smith")]
-    [InlineData("Robert", null, "Robert")]
-    [InlineData(" ", " ", null)]
-    public void ApplyQrz_BuildsFullName(string? first, string? last, string? expected)
-    {
-        var qso = new Qso { Callsign = "K1ABC" };
-
-        WsjtxQsoHandler.ApplyQrz(qso, Qrz(first, last));
-
-        qso.Name.Should().Be(expected);
     }
 
     #endregion

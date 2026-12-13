@@ -100,6 +100,35 @@ public class QsoServiceTests
         _spotStatus.Verify(s => s.OnQsoLogged("W1AW", It.IsAny<string?>(), "40m", "CW"), Times.Once);
     }
 
+    [Fact]
+    public async Task CreateAsync_CompletesBeforeSaving()
+    {
+        var completion = new Mock<IQsoCompletionService>();
+        completion.Setup(c => c.CompleteAsync(It.IsAny<Qso>()))
+            .Callback<Qso>(q => q.Station!.Qth = "Boston")
+            .Returns(Task.CompletedTask);
+        var service = new QsoService(_repo.Object, QsoServiceTestHub.Create().Hub.Object, _spotStatus.Object, completion.Object);
+
+        await service.CreateAsync(new CreateQsoRequest("k1abc", DateTime.UtcNow, "1200", "20m", "FT8"));
+
+        completion.Verify(c => c.CompleteAsync(It.Is<Qso>(q => q.Callsign == "K1ABC")), Times.Once);
+        _repo.Verify(r => r.CreateAsync(It.Is<Qso>(q => q.Station!.Qth == "Boston")), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateFromQsoAsync_CompletesBeforeSaving()
+    {
+        var completion = new Mock<IQsoCompletionService>();
+        completion.Setup(c => c.CompleteAsync(It.IsAny<Qso>()))
+            .Callback<Qso>(q => q.Name = "Robert Smith")
+            .Returns(Task.CompletedTask);
+        var service = new QsoService(_repo.Object, QsoServiceTestHub.Create().Hub.Object, _spotStatus.Object, completion.Object);
+
+        await service.CreateFromQsoAsync(QsoServiceTestHub.Qso("k1abc", DateTime.UtcNow));
+
+        _repo.Verify(r => r.CreateAsync(It.Is<Qso>(q => q.Callsign == "K1ABC" && q.Name == "Robert Smith")), Times.Once);
+    }
+
     [Theory]
     [InlineData("MFSK", "FT4", "FT4")]
     [InlineData("FT8", null, "FT8")]

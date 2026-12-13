@@ -30,6 +30,7 @@ public class UdpIntegrationServiceTests : IDisposable
     private readonly LiteQsoRepository _qsoRepo;
     private readonly Mock<ILogHubClient> _allClients = new();
     private readonly Mock<IQrzService> _qrz = new();
+    private readonly ICallsignLookupService _lookup;
     private readonly UdpIntegrationService _service;
     private readonly UserSettings _settings = new();
 
@@ -50,7 +51,11 @@ public class UdpIntegrationServiceTests : IDisposable
         services.AddSingleton<IQsoRepository>(_qsoRepo);
         services.AddSingleton(settingsRepo.Object);
         services.AddScoped<IAdifService, AdifService>();
-        services.AddScoped<IQsoService>(sp => new QsoService(sp.GetRequiredService<IQsoRepository>(), hub.Object));
+        services.AddSingleton<ICallsignLookupService>(sp => new CallsignLookupService(
+            sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<CallsignLookupService>.Instance));
+        services.AddScoped<IQsoCompletionService, QsoCompletionService>();
+        services.AddScoped<IQsoService>(sp => new QsoService(sp.GetRequiredService<IQsoRepository>(), hub.Object,
+            completion: sp.GetRequiredService<IQsoCompletionService>()));
         services.AddSingleton(_qrz.Object);
         services.AddScoped<IWsjtxQsoHandler, WsjtxQsoHandler>();
         services.AddSingleton<IUdpProtocol>(sp => new WsjtxUdpProtocol(sp, hub.Object, NullLogger<WsjtxUdpProtocol>.Instance)
@@ -58,6 +63,7 @@ public class UdpIntegrationServiceTests : IDisposable
             AdifGracePeriod = TimeSpan.FromMilliseconds(200),
         });
         var provider = services.BuildServiceProvider();
+        _lookup = provider.GetRequiredService<ICallsignLookupService>();
 
         _service = new UdpIntegrationService(NullLogger<UdpIntegrationService>.Instance, hub.Object, provider,
             provider.GetServices<IUdpProtocol>());
@@ -150,6 +156,26 @@ public class UdpIntegrationServiceTests : IDisposable
         qso.Name.Should().Be("Hiro Tanaka");
         qso.Station!.Qth.Should().Be("Tokyo");
         qso.Station.CqZone.Should().Be(25);
+    }
+
+    [Fact]
+    public async Task FollowedThenAutoLogged_AsksQrzOnce()
+    {
+        _qrz.Setup(q => q.LookupCallsignAsync("JA1XYZ")).ReturnsAsync(new QrzCallsignInfo(
+            "JA1XYZ", "Tanaka", "Hiro", null, "Tokyo", null, "Japan", "PM95", 35.68, 139.76, 339, 25, 45,
+            null, null, null, null));
+        var wsjtx = AddWsjtx("WSJT-X");
+        await _service.ReconcileAsync();
+
+        // The Log Entry panel looks the call up while following the QSO (twice: call, then grid)...
+        await _lookup.LookupAsync("JA1XYZ");
+        await _lookup.LookupAsync("JA1XYZ");
+        // ...then WSJT-X logs it and the server completes it
+        await SendAsync(wsjtx.ListenPort, WsjtxPacketBuilder.LoggedAdif(WsjtxPacketBuilder.WsjtxAdif(call: "JA1XYZ", grid: "PM95")));
+
+        await WaitUntilAsync(() => _qsoRepo.GetCountAsync().Result == 1, "QSO to be saved");
+        (await _qsoRepo.GetAllAsync()).Single().Name.Should().Be("Hiro Tanaka");
+        _qrz.Verify(q => q.LookupCallsignAsync("JA1XYZ"), Times.Once);
     }
 
     [Fact]

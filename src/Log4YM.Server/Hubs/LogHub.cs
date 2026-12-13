@@ -94,7 +94,7 @@ public class LogHub : Hub<ILogHubClient>
     private readonly HamlibService _hamlibService;
     private readonly SmartUnlinkService _smartUnlinkService;
     private readonly RotatorService _rotatorService;
-    private readonly IQrzService _qrzService;
+    private readonly ICallsignLookupService _callsignLookup;
     private readonly ISettingsRepository _settingsRepository;
     private readonly CwKeyerService _cwKeyerService;
     private readonly ICallsignImageRepository _imageRepository;
@@ -112,7 +112,7 @@ public class LogHub : Hub<ILogHubClient>
         HamlibService hamlibService,
         SmartUnlinkService smartUnlinkService,
         RotatorService rotatorService,
-        IQrzService qrzService,
+        ICallsignLookupService callsignLookup,
         ISettingsRepository settingsRepository,
         CwKeyerService cwKeyerService,
         ICallsignImageRepository imageRepository,
@@ -130,7 +130,7 @@ public class LogHub : Hub<ILogHubClient>
         _hamlibService = hamlibService;
         _smartUnlinkService = smartUnlinkService;
         _rotatorService = rotatorService;
-        _qrzService = qrzService;
+        _callsignLookup = callsignLookup;
         _settingsRepository = settingsRepository;
         _cwKeyerService = cwKeyerService;
         _imageRepository = imageRepository;
@@ -161,7 +161,7 @@ public class LogHub : Hub<ILogHubClient>
         // on the map even when QRZ has no coordinates or isn't configured.
         try
         {
-            var info = await _qrzService.LookupCallsignAsync(evt.Callsign);
+            var info = await _callsignLookup.LookupAsync(evt.Callsign);
             var (grid, latitude, longitude) = CallsignLocator.Resolve(
                 info?.Latitude, info?.Longitude, info?.Grid, evt.Grid);
 

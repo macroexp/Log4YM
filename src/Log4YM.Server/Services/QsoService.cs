@@ -13,11 +13,18 @@ public class QsoService : IQsoService
     private readonly IHubContext<LogHub, ILogHubClient> _hub;
     private readonly ISpotStatusService? _spotStatusService;
 
-    public QsoService(IQsoRepository repository, IHubContext<LogHub, ILogHubClient> hub, ISpotStatusService? spotStatusService = null)
+    private readonly IQsoCompletionService? _completion;
+
+    public QsoService(
+        IQsoRepository repository,
+        IHubContext<LogHub, ILogHubClient> hub,
+        ISpotStatusService? spotStatusService = null,
+        IQsoCompletionService? completion = null)
     {
         _repository = repository;
         _hub = hub;
         _spotStatusService = spotStatusService;
+        _completion = completion;
     }
 
     public async Task<QsoResponse?> GetByIdAsync(string id)
@@ -62,12 +69,22 @@ public class QsoService : IQsoService
             }
         };
 
-        return await PersistAndBroadcastAsync(qso);
+        return await CompletePersistAndBroadcastAsync(qso);
     }
 
     public async Task<QsoResponse> CreateFromQsoAsync(Qso qso)
     {
         qso.Callsign = qso.Callsign.ToUpperInvariant();
+        return await CompletePersistAndBroadcastAsync(qso);
+    }
+
+    /// <summary>
+    /// Every new QSO, from the Log Entry panel or a WSJT-X auto-log, is completed the same way
+    /// (country, QRZ details) before it is saved.
+    /// </summary>
+    private async Task<QsoResponse> CompletePersistAndBroadcastAsync(Qso qso)
+    {
+        if (_completion != null) await _completion.CompleteAsync(qso);
         return await PersistAndBroadcastAsync(qso);
     }
 

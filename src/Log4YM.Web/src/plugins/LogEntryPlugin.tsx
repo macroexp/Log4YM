@@ -451,9 +451,10 @@ export function LogEntryPlugin() {
       frequency: formData.frequency ? parseFloat(formData.frequency) : undefined,
       rstSent,
       rstRcvd,
-      name: formData.name || focusedCallsignInfo?.name,
-      grid: formData.grid || focusedCallsignInfo?.grid,
-      country: focusedCallsignInfo?.country,
+      // Only what is in the form. The server completes every new QSO the same way, whether it
+      // comes from here or a WSJT-X auto-log: country, then QRZ details for anything left blank.
+      name: formData.name || undefined,
+      grid: formData.grid || undefined,
       comment: formData.comment,
       notes: formData.notes,
     });
