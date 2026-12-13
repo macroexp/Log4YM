@@ -29,6 +29,7 @@ public class UdpIntegrationServiceTests : IDisposable
     private readonly LiteDbTestFixture _fixture = new();
     private readonly LiteQsoRepository _qsoRepo;
     private readonly Mock<ILogHubClient> _allClients = new();
+    private readonly Mock<IQrzService> _qrz = new();
     private readonly UdpIntegrationService _service;
     private readonly UserSettings _settings = new();
 
@@ -50,6 +51,7 @@ public class UdpIntegrationServiceTests : IDisposable
         services.AddSingleton(settingsRepo.Object);
         services.AddScoped<IAdifService, AdifService>();
         services.AddScoped<IQsoService>(sp => new QsoService(sp.GetRequiredService<IQsoRepository>(), hub.Object));
+        services.AddSingleton(_qrz.Object);
         services.AddScoped<IWsjtxQsoHandler, WsjtxQsoHandler>();
         services.AddSingleton<IUdpProtocol>(sp => new WsjtxUdpProtocol(sp, hub.Object, NullLogger<WsjtxUdpProtocol>.Instance)
         {
@@ -130,6 +132,24 @@ public class UdpIntegrationServiceTests : IDisposable
         qso.Frequency.Should().BeApproximately(14075.123, 0.0001);
         qso.QsoDate.ToUniversalTime().Should().Be(new DateTime(2026, 12, 12, 20, 15, 0, DateTimeKind.Utc));
         StatusOf(wsjtx).ClientId.Should().Be("WSJT-X");
+    }
+
+    [Fact]
+    public async Task AutoLog_SavedQsoGetsQrzName()
+    {
+        _qrz.Setup(q => q.LookupCallsignAsync("JA1XYZ")).ReturnsAsync(new QrzCallsignInfo(
+            "JA1XYZ", "Tanaka", "Hiro", null, "Tokyo", null, "Japan", "PM95", 35.68, 139.76, 339, 25, 45,
+            null, null, null, null));
+        var wsjtx = AddWsjtx("WSJT-X");
+        await _service.ReconcileAsync();
+
+        await SendAsync(wsjtx.ListenPort, WsjtxPacketBuilder.LoggedAdif(WsjtxPacketBuilder.WsjtxAdif(call: "JA1XYZ", grid: "PM95")));
+
+        await WaitUntilAsync(() => _qsoRepo.GetCountAsync().Result == 1, "QSO to be saved");
+        var qso = (await _qsoRepo.GetAllAsync()).Single();
+        qso.Name.Should().Be("Hiro Tanaka");
+        qso.Station!.Qth.Should().Be("Tokyo");
+        qso.Station.CqZone.Should().Be(25);
     }
 
     [Fact]
