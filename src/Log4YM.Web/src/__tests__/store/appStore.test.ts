@@ -21,6 +21,40 @@ describe('appStore', () => {
     });
   });
 
+  describe('Log History map target', () => {
+    const target = { callsign: 'EI6LF', latitude: 53.5, longitude: -7, grid: 'IO63' };
+
+    beforeEach(() => {
+      useAppStore.setState({ logHistoryMapTarget: null });
+    });
+
+    it('sets the target without touching the focused callsign', () => {
+      useAppStore.getState().setFocusedCallsign('W1AW');
+      useAppStore.getState().setLogHistoryMapTarget(target);
+
+      const state = useAppStore.getState();
+      expect(state.logHistoryMapTarget).toEqual(target);
+      expect(state.focusedCallsign).toBe('W1AW');
+      expect(state.focusedCallsignInfo).toBeNull();
+    });
+
+    it('is cleared when a callsign is focused or looked up', () => {
+      useAppStore.getState().setLogHistoryMapTarget(target);
+      useAppStore.getState().setFocusedCallsign('W1AW');
+      expect(useAppStore.getState().logHistoryMapTarget).toBeNull();
+
+      useAppStore.getState().setLogHistoryMapTarget(target);
+      useAppStore.getState().setFocusedCallsignInfo({ callsign: 'W1AW' });
+      expect(useAppStore.getState().logHistoryMapTarget).toBeNull();
+    });
+
+    it('is cleared with the other callsign controls after a QSO is logged', () => {
+      useAppStore.getState().setLogHistoryMapTarget(target);
+      useAppStore.getState().clearCallsignFromAllControls();
+      expect(useAppStore.getState().logHistoryMapTarget).toBeNull();
+    });
+  });
+
   describe('connection state', () => {
     it('starts disconnected', () => {
       const state = useAppStore.getState();

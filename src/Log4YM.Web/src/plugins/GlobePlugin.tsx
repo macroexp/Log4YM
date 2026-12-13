@@ -114,7 +114,9 @@ export function GlobeCore({ hideOverlays, hideCompass }: { hideOverlays?: boolea
   const cameraAnimationRef = useRef<number | null>(null);
   const lastTargetCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
-  const { stationGrid, rotatorPosition, focusedCallsignInfo, radioStates, selectedRadioId } = useAppStore();
+  const { stationGrid, rotatorPosition, focusedCallsignInfo: liveCallsignInfo, logHistoryMapTarget, radioStates, selectedRadioId } = useAppStore();
+  // A QSO picked in Log History takes the target until a callsign is focused again
+  const focusedCallsignInfo = logHistoryMapTarget ?? liveCallsignInfo;
   const { settings } = useSettingsStore();
   const { commandRotator } = useSignalR();
 

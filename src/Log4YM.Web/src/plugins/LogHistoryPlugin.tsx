@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Book, Search, Calendar, Radio, Filter, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, ChevronDown, X, CloudUpload, Loader2, Pencil, Trash2, Upload, Download, FileText, CheckCircle, AlertTriangle, XCircle } from 'lucide-react';
 import { AgGridReact } from 'ag-grid-react';
-import { ColDef, ICellRendererParams } from 'ag-grid-community';
+import { ColDef, ICellRendererParams, CellContextMenuEvent } from 'ag-grid-community';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-alpine.css';
 import { api, QsoResponse, UpdateQsoRequest, AdifImportResponse } from '../api/client';
@@ -12,6 +12,9 @@ import { getCountryFlag } from '../core/countryFlags';
 import { useAppStore } from '../store/appStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAgGridState } from '../hooks/useAgGridState';
+import { QsoContextMenu } from '../components/logHistory/QsoContextMenu';
+import { QsoInfoCard } from '../components/logHistory/QsoInfoCard';
+import { homeCoords, qrzUrl, qsoToMapTarget } from '../utils/logHistoryActions';
 
 // Common RST values for phone modes (SSB, AM, FM)
 const RST_PHONE = ['59', '58', '57', '56', '55', '54', '53', '52', '51'];
@@ -106,6 +109,9 @@ export function LogHistoryPlugin() {
   const [deletingQso, setDeletingQso] = useState<QsoResponse | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  // Right-click menu and the QSO details card
+  const [contextMenu, setContextMenu] = useState<{ qso: QsoResponse; x: number; y: number } | null>(null);
+  const [infoQso, setInfoQso] = useState<QsoResponse | null>(null);
   const pageSize = 50;
 
   // ADIF Import/Export state
@@ -119,6 +125,27 @@ export function LogHistoryPlugin() {
   const queryClient = useQueryClient();
   const { qrzSyncProgress, setQrzSyncProgress, adifImportProgress, setAdifImportProgress, logHistoryCallsignFilter, lotwUploadProgress, setLotwUploadProgress } = useAppStore();
   const lotwEnabled = useSettingsStore((s) => s.settings.lotw.enabled);
+  const stationSettings = useSettingsStore((s) => s.settings.station);
+  const stationGrid = useAppStore((s) => s.stationGrid);
+  const setLogHistoryMapTarget = useAppStore((s) => s.setLogHistoryMapTarget);
+  const home = useMemo(() => homeCoords(stationSettings, stationGrid), [stationSettings, stationGrid]);
+
+  // Row actions shared by the context menu and the details card
+  const showQsoOnMap = useCallback((qso: QsoResponse) => {
+    const target = qsoToMapTarget(qso, home);
+    if (target) setLogHistoryMapTarget(target);
+  }, [home, setLogHistoryMapTarget]);
+
+  const openQsoOnQrz = useCallback((qso: QsoResponse) => {
+    window.open(qrzUrl(qso.callsign), '_blank', 'noopener,noreferrer');
+  }, []);
+
+  const handleCellContextMenu = useCallback((event: CellContextMenuEvent<QsoResponse>) => {
+    const mouse = event.event as MouseEvent | null | undefined;
+    if (!event.data || !mouse) return;
+    setContextMenu({ qso: event.data, x: mouse.clientX, y: mouse.clientY });
+  }, []);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const [isLotwUploading, setIsLotwUploading] = useState(false);
 
   const handleSyncToQrz = useCallback(async () => {
@@ -898,6 +925,8 @@ export function LogHistoryPlugin() {
               headerHeight={40}
               suppressCellFocus={true}
               suppressRowClickSelection={true}
+              preventDefaultOnContextMenu={true}
+              onCellContextMenu={handleCellContextMenu}
               animateRows={true}
               getRowId={(params) => params.data.id}
               suppressMenuHide={true}
@@ -969,6 +998,43 @@ export function LogHistoryPlugin() {
         )}
 
       </div>
+
+      {/* Row context menu */}
+      {contextMenu && (
+        <QsoContextMenu
+          qso={contextMenu.qso}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          canShowOnMap={qsoToMapTarget(contextMenu.qso) !== null}
+          onInfo={() => setInfoQso(contextMenu.qso)}
+          onShowOnMap={() => showQsoOnMap(contextMenu.qso)}
+          onOpenQrz={() => openQsoOnQrz(contextMenu.qso)}
+          onFilterCallsign={() => {
+            setCallsignSearch(contextMenu.qso.callsign.toUpperCase());
+            setCurrentPage(1);
+          }}
+          onEdit={() => setEditingQso(contextMenu.qso)}
+          onDelete={() => setDeletingQso(contextMenu.qso)}
+          onClose={closeContextMenu}
+        />
+      )}
+
+      {/* QSO details card */}
+      {infoQso && (() => {
+        const target = qsoToMapTarget(infoQso, home);
+        return (
+          <QsoInfoCard
+            qso={infoQso}
+            bearing={target?.bearing}
+            distanceKm={target?.distance}
+            canShowOnMap={target !== null}
+            onShowOnMap={() => { setInfoQso(null); showQsoOnMap(infoQso); }}
+            onOpenQrz={() => openQsoOnQrz(infoQso)}
+            onEdit={() => { setInfoQso(null); setEditingQso(infoQso); }}
+            onClose={() => setInfoQso(null)}
+          />
+        );
+      })()}
 
       {/* Edit QSO Modal */}
       {editingQso && (

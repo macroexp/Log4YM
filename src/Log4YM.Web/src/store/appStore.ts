@@ -49,6 +49,11 @@ interface AppState {
   setFocusedCallsignInfo: (info: CallsignLookedUpEvent | null) => void;
   setLookingUpCallsign: (loading: boolean) => void;
 
+  // A logged QSO shown on the Map and Globe from Log History. Kept apart from the
+  // focused callsign so it never reaches the Log Entry form; focusing a callsign clears it.
+  logHistoryMapTarget: CallsignLookedUpEvent | null;
+  setLogHistoryMapTarget: (target: CallsignLookedUpEvent | null) => void;
+
   // Rotator
   rotatorPosition: RotatorPositionEvent | null;
   setRotatorPosition: (position: RotatorPositionEvent | null) => void;
@@ -241,9 +246,13 @@ export const useAppStore = create<AppState>((set) => ({
   focusedCallsign: null,
   focusedCallsignInfo: null,
   isLookingUpCallsign: false,
-  setFocusedCallsign: (callsign) => set({ focusedCallsign: callsign }),
-  setFocusedCallsignInfo: (info) => set({ focusedCallsignInfo: info, isLookingUpCallsign: false }),
+  setFocusedCallsign: (callsign) => set({ focusedCallsign: callsign, logHistoryMapTarget: null }),
+  setFocusedCallsignInfo: (info) => set({ focusedCallsignInfo: info, isLookingUpCallsign: false, logHistoryMapTarget: null }),
   setLookingUpCallsign: (loading) => set({ isLookingUpCallsign: loading }),
+
+  // Log History map target
+  logHistoryMapTarget: null,
+  setLogHistoryMapTarget: (target) => set({ logHistoryMapTarget: target }),
 
   // Rotator
   rotatorPosition: null,
@@ -484,6 +493,7 @@ export const useAppStore = create<AppState>((set) => ({
     focusedCallsign: null,
     focusedCallsignInfo: null,
     logHistoryCallsignFilter: null,
+    logHistoryMapTarget: null,
     isLookingUpCallsign: false,
     selectedSpot: null,
   }),

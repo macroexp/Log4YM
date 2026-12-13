@@ -401,7 +401,9 @@ export function MapCore({ children }: { children?: React.ReactNode }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const lastTargetCoordsRef = useRef<{ lat: number; lon: number } | null>(null);
-  const { stationGrid, rotatorPosition, focusedCallsignInfo, potaSpots, dxClusterMapEnabled, hoveredSpotId, callsignMapImages, setCallsignMapImages } = useAppStore();
+  const { stationGrid, rotatorPosition, focusedCallsignInfo: liveCallsignInfo, logHistoryMapTarget, potaSpots, dxClusterMapEnabled, hoveredSpotId, callsignMapImages, setCallsignMapImages } = useAppStore();
+  // A QSO picked in Log History takes the target until a callsign is focused again
+  const focusedCallsignInfo = logHistoryMapTarget ?? liveCallsignInfo;
   const { settings, updateMapSettings, saveSettings } = useSettingsStore();
   const { commandRotator, selectSpot } = useSignalR();
 
